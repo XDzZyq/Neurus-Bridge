@@ -1,0 +1,21 @@
+# NeurusBridge development
+
+NeurusBridge is an independently buildable C++20 library with optional Python
+bindings. Read README.md and docs/architecture.md before extending its APIs.
+
+- Keep Neurus, Qt, Editor and render-graph types out of this repository.
+- Use DLPack for tensor interchange; no LibTorch dependency in native targets.
+- OS-specific code belongs in src/platform/win, mac or linux, selected by CMake.
+- Execution backends and OS platforms are separate concerns.
+- The host owns Python initialization and Vulkan queue submissions.
+- Preserve explicit ownership through exports and asynchronous consumers.
+- Unsupported paths must fail explicitly; do not advertise unimplemented GPU support.
+- Native code follows tabs, Allman braces, C++20 and RAII. Python follows PEP 8.
+- Build and run relevant native and Python tests before proposing a commit.
+- Only commit or push when the user has authorized it.
+
+Native checks: configure/build with Python disabled, then CTest. For binding or
+Python changes, build and install a wheel into the selected development venv,
+run pytest and examples/cpu_pass.py. Verify installed CMake consumption when
+changing exported native APIs or build/package metadata. Do not install into the
+parent Neurus-Lib environment as part of standalone development.

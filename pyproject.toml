@@ -1,0 +1,23 @@
+[build-system]
+requires = ["scikit-build-core>=0.10,<1", "pybind11>=3,<4"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "neurus-bridge"
+version = "0.1.0"
+description = "Independent DLPack storage and neural-pass contracts for Neurus"
+readme = "README.md"
+requires-python = ">=3.10"
+
+[project.optional-dependencies]
+torch = ["torch>=2.5,<3"]
+test = ["pytest>=8,<10", "pytest-cov>=5,<8", "numpy>=2,<3", "torch>=2.5,<3"]
+
+[tool.scikit-build]
+wheel.packages = ["python/neurus_bridge"]
+cmake.args = ["-DNEURUS_BRIDGE_BUILD_PYTHON=ON", "-DNEURUS_BRIDGE_BUILD_TESTS=OFF"]
+sdist.exclude = [".planning", ".venv", ".cache", "build", "dist"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/python"]
+addopts = "-ra"
