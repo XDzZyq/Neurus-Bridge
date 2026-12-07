@@ -10,8 +10,8 @@ jobs:
         python: ['3.10', '3.12']
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
       - name: Native build and tests without Python integration
@@ -39,7 +39,7 @@ jobs:
           python examples/cpu_pass.py
       - name: Upload Python coverage
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: python-coverage-${{ matrix.os }}-${{ matrix.python }}
           path: build/coverage.xml
