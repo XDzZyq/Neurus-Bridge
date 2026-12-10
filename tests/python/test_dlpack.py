@@ -105,3 +105,34 @@ def test_allocation_bounds():
         bridge.allocate((1,) * 33)
     with pytest.raises(ValueError, match="dtype"):
         bridge.allocate((1,), "complex64")
+
+
+@pytest.mark.parametrize("native_cuda", [None, False, True])
+def test_public_cuda_capability_follows_native_extension(monkeypatch, native_cuda):
+    import importlib.util
+    from pathlib import Path
+    from types import ModuleType
+
+    import neurus_bridge
+
+    native = ModuleType("neurus_bridge._native")
+    native.NeurusBridge = NeurusBridge
+    native.TensorBuffer = neurus_bridge.TensorBuffer
+    if native_cuda is not None:
+        native.cuda_backend = native_cuda
+    if native_cuda:
+        native.CudaBuffer = object
+        native.cuda_device_for_uuid = lambda uuid: -1
+        native.import_cuda_memory = lambda *args: None
+    monkeypatch.setitem(sys.modules, "neurus_bridge._native", native)
+
+    spec = importlib.util.spec_from_file_location(
+        "neurus_bridge", Path(neurus_bridge.__file__)
+    )
+    facade = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(facade)
+
+    assert facade.cuda_backend is (native_cuda is True)
+    assert ("CudaBuffer" in facade.__all__) is (native_cuda is True)
+    assert ("cuda_device_for_uuid" in facade.__all__) is (native_cuda is True)
+    assert ("import_cuda_memory" in facade.__all__) is (native_cuda is True)

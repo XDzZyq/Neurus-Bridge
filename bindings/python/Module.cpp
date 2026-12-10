@@ -1,7 +1,13 @@
 #include "neurus_bridge/NeurusBridge.hpp"
+#ifdef NEURUS_BRIDGE_WITH_CUDA
+#include "bindings/python/CudaBuffer.hpp"
+#endif
 
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
+
+#include <array>
+#include <cstring>
 
 namespace py = pybind11;
 using namespace neurus::bridge;
@@ -68,9 +74,78 @@ py::capsule exportTensor(const TensorBuffer& buffer, py::object stream, py::obje
 
 } // namespace
 
+#ifdef NEURUS_BRIDGE_WITH_CUDA
+namespace {
+
+py::capsule exportCudaTensor(const CudaBuffer& buffer, py::object stream,
+	py::object maxVersion, py::object device, py::object copy)
+{
+	if (!stream.is_none() && !py::isinstance<py::int_>(stream))
+		throw py::type_error("CUDA DLPack stream must be an integer or None");
+	if (!device.is_none() && device.cast<std::pair<int, int>>() !=
+	    std::pair<int, int>{kDLCUDA, buffer.Device()})
+		throw py::buffer_error("CUDA DLPack export cannot change devices");
+	if (!copy.is_none() && !py::isinstance<py::bool_>(copy))
+		throw py::type_error("copy must be None, True or False");
+	if (!copy.is_none() && copy.cast<bool>())
+		throw py::buffer_error("CUDA external-memory export cannot copy");
+	bool versioned = false;
+	if (!maxVersion.is_none())
+	{
+		const auto version = maxVersion.cast<std::pair<int, int>>();
+		if (version.first < 0 || version.second < 0)
+			throw py::value_error("max_version must be nonnegative");
+		versioned = version.first >= 1;
+	}
+	// Vulkan completion is a host-side precondition of this import. No CUDA
+	// producer work is pending, so the consumer stream needs no extra wait.
+	if (versioned)
+	{
+		auto* tensor = buffer.ExportDLPackVersioned();
+		try
+		{
+			return py::capsule(tensor, "dltensor_versioned", [](PyObject* capsule)
+			{
+				if (PyCapsule_IsValid(capsule, "dltensor_versioned"))
+				{
+					auto* value = static_cast<DLManagedTensorVersioned*>(
+						PyCapsule_GetPointer(capsule, "dltensor_versioned"));
+					value->deleter(value);
+				}
+			});
+		}
+		catch (...)
+		{
+			tensor->deleter(tensor);
+			throw;
+		}
+	}
+	auto* tensor = buffer.ExportDLPack();
+	try
+	{
+		return py::capsule(tensor, "dltensor", [](PyObject* capsule)
+		{
+			if (PyCapsule_IsValid(capsule, "dltensor"))
+			{
+				auto* value = static_cast<DLManagedTensor*>(
+					PyCapsule_GetPointer(capsule, "dltensor"));
+				value->deleter(value);
+			}
+		});
+	}
+	catch (...)
+	{
+		tensor->deleter(tensor);
+		throw;
+	}
+}
+
+} // namespace
+#endif
+
 PYBIND11_MODULE(_native, module)
 {
-	module.doc() = "NeurusBridge native CPU storage and DLPack export; no interpreter ownership";
+	module.doc() = "NeurusBridge native storage and DLPack export; no interpreter ownership";
 	py::class_<TensorBuffer>(module, "TensorBuffer")
 		.def_property_readonly("shape", [](const TensorBuffer& b) { return b.Spec().shape; })
 		.def_property_readonly("dtype", [](const TensorBuffer& b) { return std::string(DTypeName(b.Spec().dtype)); })
@@ -85,4 +160,32 @@ PYBIND11_MODULE(_native, module)
 		{
 			return bridge.Allocate({std::move(shape), ParseDType(dtype)});
 		}, py::arg("shape"), py::arg("dtype") = "float32");
+#ifdef NEURUS_BRIDGE_WITH_CUDA
+	module.attr("cuda_backend") = true;
+	module.def("cuda_device_for_uuid", [](py::bytes uuid) {
+		const std::string bytes = uuid;
+		if (bytes.size() != 16) throw py::value_error("Vulkan device UUID must have 16 bytes");
+		std::array<std::uint8_t, 16> value{};
+		std::memcpy(value.data(), bytes.data(), value.size());
+		return FindCudaDevice(value);
+	});
+	py::class_<CudaBuffer>(module, "CudaBuffer")
+		.def_property_readonly("shape", [](const CudaBuffer& b) { return b.Spec().shape; })
+		.def_property_readonly("dtype", [](const CudaBuffer& b) { return std::string(DTypeName(b.Spec().dtype)); })
+		.def_property_readonly("nbytes", &CudaBuffer::ByteSize)
+		.def("__dlpack_device__", [](const CudaBuffer& b) {
+			return py::make_tuple(static_cast<int>(kDLCUDA), b.Device());
+		})
+		.def("__dlpack__", &exportCudaTensor, py::arg("stream") = py::none(), py::kw_only(),
+			py::arg("max_version") = py::none(), py::arg("dl_device") = py::none(),
+			py::arg("copy") = py::none());
+	module.def("import_cuda_memory", [](std::uintptr_t handle, std::size_t allocationSize,
+	                                  std::vector<int64_t> shape, const std::string& dtype,
+	                                  int device) {
+		return CudaBuffer(handle, allocationSize, {std::move(shape), ParseDType(dtype)}, device);
+	}, py::arg("handle"), py::arg("allocation_size"), py::arg("shape"),
+	   py::arg("dtype"), py::arg("device"));
+#else
+	module.attr("cuda_backend") = false;
+#endif
 }

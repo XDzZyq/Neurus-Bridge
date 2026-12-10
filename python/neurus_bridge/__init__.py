@@ -1,15 +1,14 @@
-"""Native storage is usable without importing PyTorch; neural APIs load lazily."""
+"""Native DLPack storage connector."""
 
 from ._native import NeurusBridge, TensorBuffer
+try:
+    from ._native import cuda_backend
+except ImportError:
+    cuda_backend = False
 
-__all__ = ["NeurusBridge", "TensorBuffer", "TensorSpec", "Pass", "PassExecutor"]
+if cuda_backend:
+    from ._native import CudaBuffer, cuda_device_for_uuid, import_cuda_memory
 
-
-def __getattr__(name):
-    if name in {"TensorSpec", "Pass", "PassExecutor"}:
-        from .executor import PassExecutor
-        from .pass_module import Pass
-        from .specs import TensorSpec
-
-        return {"TensorSpec": TensorSpec, "Pass": Pass, "PassExecutor": PassExecutor}[name]
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+__all__ = ["NeurusBridge", "TensorBuffer", "cuda_backend"]
+if cuda_backend:
+    __all__ += ["CudaBuffer", "cuda_device_for_uuid", "import_cuda_memory"]
