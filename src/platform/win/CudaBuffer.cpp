@@ -1,0 +1,131 @@
+#include "bindings/python/CudaBuffer.hpp"
+
+#include <cuda_runtime_api.h>
+
+#include <cstring>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace neurus::bridge {
+
+namespace {
+
+void CheckCuda(cudaError_t result, const char* operation)
+{
+	if (result != cudaSuccess)
+	{
+		throw std::runtime_error(std::string(operation) + ": " + cudaGetErrorString(result) +
+		                         " (CUDA " + std::to_string(static_cast<int>(result)) + ")");
+	}
+}
+
+} // namespace
+
+struct CudaBuffer::Storage
+{
+	Storage(std::uintptr_t handle, std::size_t bytes, TensorSpec description, int deviceId)
+		: spec(std::move(description)), allocationSize(bytes), device(deviceId)
+	{
+		if (!handle || !allocationSize || !spec.ByteSize() ||
+		    spec.ByteSize() > allocationSize || device < 0)
+			throw std::invalid_argument("Invalid CUDA external-memory tensor");
+		CheckCuda(cudaSetDevice(device), "cudaSetDevice");
+		cudaExternalMemoryHandleDesc import{};
+		import.type = cudaExternalMemoryHandleTypeOpaqueWin32;
+		import.handle.win32.handle = reinterpret_cast<void*>(handle);
+		import.size = allocationSize;
+		import.flags = cudaExternalMemoryDedicated;
+		CheckCuda(cudaImportExternalMemory(&external, &import), "cudaImportExternalMemory");
+		cudaExternalMemoryBufferDesc mapping{};
+		mapping.offset = 0;
+		mapping.size = allocationSize;
+		try
+		{
+			CheckCuda(cudaExternalMemoryGetMappedBuffer(&data, external, &mapping),
+			          "cudaExternalMemoryGetMappedBuffer");
+		}
+		catch (...)
+		{
+			cudaDestroyExternalMemory(external);
+			throw;
+		}
+	}
+
+	~Storage()
+	{
+		cudaSetDevice(device);
+		if (data) cudaFree(data);
+		if (external) cudaDestroyExternalMemory(external);
+	}
+
+	TensorSpec spec;
+	std::size_t allocationSize;
+	int device;
+	cudaExternalMemory_t external = nullptr;
+	void* data = nullptr;
+};
+
+namespace {
+
+template<class Managed>
+struct Export
+{
+	explicit Export(CudaBuffer buffer)
+		: lease(std::move(buffer)), shape(lease.Spec().shape), strides(lease.Spec().Strides())
+	{
+		managed.manager_ctx = this;
+		managed.deleter = [](Managed* value) { delete static_cast<Export*>(value->manager_ctx); };
+		managed.dl_tensor = {
+			lease.Data(), {kDLCUDA, lease.Device()},
+			static_cast<int32_t>(shape.size()), ToDLPack(lease.Spec().dtype),
+			shape.data(), strides.data(), 0};
+	}
+
+	CudaBuffer lease;
+	std::vector<int64_t> shape;
+	std::vector<int64_t> strides;
+	Managed managed{};
+};
+
+} // namespace
+
+CudaBuffer::CudaBuffer(std::uintptr_t handle, std::size_t allocationSize,
+	                   TensorSpec spec, int device)
+	: m_storage(std::make_shared<Storage>(handle, allocationSize, std::move(spec), device))
+{
+}
+
+const TensorSpec& CudaBuffer::Spec() const { return m_storage->spec; }
+std::size_t CudaBuffer::ByteSize() const { return m_storage->spec.ByteSize(); }
+int CudaBuffer::Device() const { return m_storage->device; }
+void* CudaBuffer::Data() const { return m_storage->data; }
+
+DLManagedTensor* CudaBuffer::ExportDLPack() const
+{
+	return &(new Export<DLManagedTensor>(*this))->managed;
+}
+
+DLManagedTensorVersioned* CudaBuffer::ExportDLPackVersioned() const
+{
+	auto* result = new Export<DLManagedTensorVersioned>(*this);
+	result->managed.version = {1, 0};
+	return &result->managed;
+}
+
+int FindCudaDevice(const std::array<std::uint8_t, 16>& uuid)
+{
+	int count = 0;
+	if (cudaGetDeviceCount(&count) != cudaSuccess) return -1;
+	for (int device = 0; device < count; ++device)
+	{
+		cudaDeviceProp properties{};
+		if (cudaGetDeviceProperties(&properties, device) == cudaSuccess &&
+		    std::memcmp(properties.uuid.bytes, uuid.data(), uuid.size()) == 0)
+			return device;
+	}
+	return -1;
+}
+
+} // namespace neurus::bridge

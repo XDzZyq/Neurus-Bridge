@@ -1,17 +1,19 @@
 # NeurusBridge
 
-Independent tensor-storage interoperability for neural rendering. This first
-milestone provides a C++20 CPU buffer library and zero-copy DLPack exports.
+Independent tensor-storage interoperability for neural rendering. It provides
+a C++20 CPU buffer library and zero-copy DLPack exports. The optional Windows
+CUDA Python extension imports dedicated Vulkan allocations exported as opaque
+Win32 handles and presents them as CUDA DLPack tensors.
 It has no dependency on the Neurus source tree, LibTorch, or a Python pass
 framework, and does not initialize an interpreter.
 
 **Implemented:** aligned CPU buffers, checked tensor metadata, owned DLPack
 leases (legacy and versioned), and a Python extension.
 
-**Not implemented:** Vulkan images, image packing, CUDA/Metal imports, external
-semaphores, GPU execution, render-graph integration, or backward through the
-bridge. CPU buffers are the foundation for a future staging fallback, not yet a
-Vulkan-to-CPU fallback. No zero-copy GPU capability is advertised.
+**Not implemented in Bridge:** Vulkan image packing, external semaphores, Metal
+imports, render-graph execution, or backward through the bridge. The host must
+complete Vulkan writes before importing the CUDA view and complete CUDA work
+before Vulkan reads it. Neurus owns that synchronization and image packing.
 
 ## Native build (no Python, Torch, Vulkan or CUDA required)
 
@@ -86,8 +88,9 @@ Inputs are read-only **by convention**; PyTorch can still mutate their storage.
 - `copy=True` exports independent CPU storage. Cross-device exports are rejected.
 - Exporting buffers to Torch does not copy. A consumer chooses when and where
   to copy model outputs.
-- There is no implicit synchronization against concurrent host writers. Callers
-  must serialize access. GPU completion-based retirement is a future contract.
+- There is no implicit synchronization against concurrent host or GPU writers.
+  Callers must serialize access and retain the Vulkan allocation and exported
+  Win32 handle until all CUDA imports, DLPack consumers and GPU work complete.
 
 See [architecture](docs/architecture.md), [roadmap](docs/roadmap.md), and the
 [vendored DLPack provenance](third_party/dlpack/README.md).
