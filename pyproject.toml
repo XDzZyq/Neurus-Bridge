@@ -5,7 +5,7 @@ build-backend = "scikit_build_core.build"
 [project]
 name = "neurus-bridge"
 version = "0.1.0"
-description = "Independent DLPack storage and neural-pass contracts for Neurus"
+description = "Independent DLPack tensor storage connector for Neurus"
 readme = "README.md"
 requires-python = ">=3.10"
 
