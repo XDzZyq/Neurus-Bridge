@@ -100,6 +100,17 @@ void checkBackendResolution()
 		"Cuda preference must select available CUDA");
 	require(!ResolveBackend(BackendPreference::Cuda, uuid, std::nullopt),
 		"Cuda preference must be unavailable without a matching CUDA device");
+
+	const DeviceUuid absent{};
+	const auto selectedCpu = SelectBackend(BackendPreference::Cpu, absent);
+	require(selectedCpu && selectedCpu->backend == Backend::Cpu &&
+		selectedCpu->deviceIndex == -1 && selectedCpu->deviceUuid == absent,
+		"SelectBackend CPU preference must work without CUDA");
+	const auto selectedAutomatic = SelectBackend(BackendPreference::Automatic, absent);
+	require(selectedAutomatic && selectedAutomatic->backend == Backend::Cpu,
+		"SelectBackend Automatic must fall back to CPU for an absent device UUID");
+	require(!SelectBackend(BackendPreference::Cuda, absent),
+		"SelectBackend Cuda must be unavailable for an absent device UUID");
 }
 
 void checkExternalMemoryView()

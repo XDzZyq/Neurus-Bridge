@@ -16,8 +16,9 @@ int main()
 	const auto buffer = bridge.Allocate({{2, 3}, DType::Float32});
 	DeviceUuid uuid{};
 	const auto selection = ResolveBackend(BackendPreference::Cpu, uuid, std::nullopt);
+	const auto selected = SelectBackend(BackendPreference::Cpu, uuid);
 	if (buffer.ByteSize() != 24 || !selection || selection->backend != Backend::Cpu ||
-		selection->deviceIndex != -1)
+		selection->deviceIndex != -1 || !selected || selected->backend != Backend::Cpu)
 		return 1;
 	std::array<float, 6> host{};
 	auto tensor = ExternalTensor::FromHostPointer(

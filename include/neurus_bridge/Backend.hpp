@@ -44,4 +44,10 @@ std::optional<BackendSelection> ResolveBackend(BackendPreference preference,
 	const DeviceUuid& deviceUuid,
 	const std::optional<BackendSelection>& cudaSelection);
 
+/// Stateless backend selection service. Probes the CUDA driver for a device
+/// matching @p deviceUuid when the preference permits CUDA; returns nullopt
+/// only when a forced CUDA preference is unavailable.
+std::optional<BackendSelection> SelectBackend(BackendPreference preference,
+	const DeviceUuid& deviceUuid);
+
 }  // namespace neurus::bridge

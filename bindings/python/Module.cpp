@@ -158,13 +158,13 @@ py::capsule exportExternalTensor(const ExternalTensor& tensor, py::object stream
 	return ExportLegacyCapsule(tensor.ExportDLPack());
 }
 
-std::optional<BackendSelection> FindCudaSelection(const DeviceUuid& deviceUuid)
+std::optional<BackendSelection> ResolveSelection(BackendPreference preference,
+	const DeviceUuid& deviceUuid)
 {
 #ifdef NEURUS_BRIDGE_WITH_CUDA
-	return FindCudaBackend(deviceUuid);
+	return SelectBackend(preference, deviceUuid);
 #else
-	(void)deviceUuid;
-	return std::nullopt;
+	return ResolveBackend(preference, deviceUuid, std::nullopt);
 #endif
 }
 
@@ -284,10 +284,7 @@ PYBIND11_MODULE(_native, module)
 	{
 		const auto parsed = ParseBackendPreference(preference);
 		const auto deviceUuid = ParseDeviceUuid(uuid);
-		std::optional<BackendSelection> cudaSelection;
-		if (parsed != BackendPreference::Cpu)
-			cudaSelection = FindCudaSelection(deviceUuid);
-		const auto resolved = ResolveBackend(parsed, deviceUuid, cudaSelection);
+		const auto resolved = ResolveSelection(parsed, deviceUuid);
 		if (!resolved)
 			return py::none();
 		return py::cast(*resolved);

@@ -10,8 +10,12 @@ and capsule-renaming contracts.
 `BackendSelection` (`deviceIndex = -1` for CPU). `ResolveBackend` is a pure
 selection service: CPU preference resolves to CPU, Automatic resolves to the
 supplied CUDA selection when present and CPU otherwise, and forced Cuda resolves
-to the supplied CUDA selection or `std::nullopt`. `select_backend` in Python
-composes the same Core resolution with the optional CUDA provider.
+to the supplied CUDA selection or `std::nullopt`. `SelectBackend(preference,
+deviceUuid)` is the stateless service that probes the platform layer's CUDA
+driver for a matching device UUID and resolves the result through
+`ResolveBackend`; the probe dynamically loads the driver (no CUDA runtime link
+in Core, so it cannot shadow PyTorch's bundled runtime). Python `select_backend`
+and C++ callers share this service.
 
 `ExternalMemory.hpp` tags each `ExternalMemoryView` with an explicit
 `ExternalMemoryKind` and `allocationSize`. `OpaqueHandle` describes an exported

@@ -1,5 +1,7 @@
 #include "neurus_bridge/Backend.hpp"
 
+#include "platform/CudaProbe.hpp"
+
 #include <stdexcept>
 #include <string>
 
@@ -63,6 +65,18 @@ std::optional<BackendSelection> ResolveBackend(BackendPreference preference,
 		return cudaSelection;
 	}
 	throw std::invalid_argument("Unknown neural backend preference");
+}
+
+std::optional<BackendSelection> SelectBackend(BackendPreference preference,
+	const DeviceUuid& deviceUuid)
+{
+	std::optional<BackendSelection> cudaSelection;
+	if (preference != BackendPreference::Cpu)
+	{
+		if (const auto deviceIndex = platform::FindCudaDeviceIndex(deviceUuid))
+			cudaSelection = BackendSelection{Backend::Cuda, *deviceIndex, deviceUuid};
+	}
+	return ResolveBackend(preference, deviceUuid, cudaSelection);
 }
 
 }  // namespace neurus::bridge

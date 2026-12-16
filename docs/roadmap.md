@@ -6,7 +6,7 @@
 2. **Vulkan CPU staging (implemented in Neurus):** image copies, readback/upload,
    shader distribution and host completion dependency.
 3. **External-memory services (implemented on Windows and Linux):** stateless
-   backend resolution (`ResolveBackend` and Python `select_backend`), Vulkan
+   backend selection (`SelectBackend`, `ResolveBackend` and Python `select_backend`), Vulkan
    interop planning (`QueryVulkanInterop`) and exported handle ownership
    (`ExternalBuffer`), explicit `ExternalMemoryKind` views, CPU host-pointer
    imports (`ExternalTensor::FromHostPointer`), and CUDA UUID matching,

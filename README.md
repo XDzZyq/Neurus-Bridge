@@ -11,13 +11,15 @@ It has no dependency on the Neurus source tree, LibTorch, or a Python pass
 framework, and does not initialize an interpreter.
 
 **Implemented:** aligned CPU buffers, checked tensor metadata, owned DLPack
-leases (legacy and versioned), pure backend resolution (`ResolveBackend` and
-Python `select_backend`), Vulkan external-memory extension/handle planning
-(`QueryVulkanInterop`), handle-lifetime management (`ExternalBuffer`), explicit
-`ExternalMemoryKind` views, CPU host-pointer imports, and CUDA opaque-handle
-imports on Windows and Linux through the optional `neurus_bridge_cuda` target.
-A Python extension exposes the same backend-neutral API and supports CPU and
-CUDA selections plus `ExternalTensor` in every build.
+leases (legacy and versioned), stateless backend selection (`SelectBackend`,
+pure `ResolveBackend` and Python `select_backend`), Vulkan external-memory
+extension/handle planning (`QueryVulkanInterop`), handle-lifetime management
+(`ExternalBuffer`), explicit `ExternalMemoryKind` views, CPU host-pointer
+imports, and CUDA opaque-handle imports on Windows and Linux through the
+optional `neurus_bridge_cuda` target. `SelectBackend` probes the CUDA driver
+through the platform layer without linking the CUDA runtime into Core. A
+Python extension exposes the same backend-neutral API and supports CPU and CUDA
+selections plus `ExternalTensor` in every build.
 
 **Not implemented in Bridge:** Vulkan image packing, external semaphores, Metal
 imports, render-graph execution, backward through the bridge, or any neural
