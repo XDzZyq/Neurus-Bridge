@@ -1,14 +1,24 @@
-"""Native DLPack storage connector."""
+"""Native DLPack storage, accelerator interop and Vulkan bridge connector."""
 
-from ._native import NeurusBridge, TensorBuffer
+from ._native import (
+    BackendSelection,
+    NeurusBridge,
+    TensorBuffer,
+    external_memory_backend,
+    select_backend,
+)
+
 try:
-    from ._native import cuda_backend
+    from ._native import ExternalTensor
 except ImportError:
-    cuda_backend = False
+    ExternalTensor = None
 
-if cuda_backend:
-    from ._native import CudaBuffer, cuda_device_for_uuid, import_cuda_memory
-
-__all__ = ["NeurusBridge", "TensorBuffer", "cuda_backend"]
-if cuda_backend:
-    __all__ += ["CudaBuffer", "cuda_device_for_uuid", "import_cuda_memory"]
+__all__ = [
+    "BackendSelection",
+    "NeurusBridge",
+    "TensorBuffer",
+    "external_memory_backend",
+    "select_backend",
+]
+if ExternalTensor is not None:
+    __all__ += ["ExternalTensor"]

@@ -7,7 +7,11 @@ bindings. Read README.md and docs/architecture.md before extending its APIs.
 - Use DLPack for tensor interchange; no LibTorch dependency in native targets.
 - OS-specific code belongs in src/platform/win, mac or linux, selected by CMake.
 - Execution backends and OS platforms are separate concerns.
-- The host owns Python initialization and Vulkan queue submissions.
+- The host owns Python initialization, Vulkan allocations and queue submissions;
+  Bridge owns backend selection, external-memory handle export/lifetime and
+  accelerator imports.
+- The optional Vulkan interop target uses the raw Vulkan C API from the SDK; do
+  not add Vulkan-HPP to Core or require Vulkan for CPU-only builds.
 - Preserve explicit ownership through exports and asynchronous consumers.
 - Unsupported paths must fail explicitly; do not advertise unimplemented GPU support.
 - Native code follows tabs, Allman braces, C++20 and RAII. Python follows PEP 8.

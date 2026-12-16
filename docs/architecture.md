@@ -5,21 +5,31 @@ exports retain a lease until their native deleter is called. The deleter never
 calls Python. Exported shape/stride arrays are owned by each export. Consumers
 must follow DLPack's exactly-once deletion and capsule-renaming contracts.
 
-`src/platform/{win,linux,mac}` implements aligned host allocation. Its CMake file
-selects one implementation; common source has no OS preprocessor branches.
-Windows also implements an optional CUDA import of dedicated Vulkan allocations
-exported as opaque Win32 handles. Linux/macOS use POSIX host allocation and free.
-Accelerator backend selection is separate from OS selection.
+`src/platform/{win,linux,mac}` implements aligned host allocation and the
+platform half of the optional Vulkan interop target. Its CMake file selects one
+implementation; common source has no OS preprocessor branches. Windows probes
+Vulkan external-buffer support, enables the needed extension, exports opaque
+Win32 handles from host-owned Vulkan memory and closes them through the backend.
+Linux/macOS provide POSIX host allocation and explicitly report no external
+memory interop. Accelerator backend selection is separate from OS selection.
 
-`bindings/python` publishes native objects and DLPack capsules. It has no Torch
-C++ dependency and owns no interpreter. Neurus owns `Pass`, `TensorSpec` and
-`PassExecutor`; Bridge owns CPU storage and optional CUDA memory imports.
+`neurus_bridge_vulkan` is an optional target requiring the Vulkan SDK. It uses
+the raw Vulkan C API so the core stays Vulkan-free and other consumers do not
+need a specific Vulkan-HPP version. `neurus::bridge::ExternalBuffer` takes the
+host's `VkDevice` and `VkDeviceMemory`, generates the backend-selected native
+handle lazily, and owns its lifetime. The host keeps the Vulkan allocation and
+submission/synchronization ownership.
+
+`bindings/python` publishes native objects, DLPack capsules and backend-neutral
+selection/import calls. It has no Torch C++ dependency and owns no interpreter.
+Neurus owns `Pass`, `TensorSpec` and `PassExecutor`; Bridge owns CPU storage,
+accelerator backend selection, handle export/lifecycle and memory imports.
 
 ## Dependency ownership
 
 | Component | Owns |
 | --- | --- |
-| NeurusBridge | Native storage, interop, package metadata, supported API contracts |
+| NeurusBridge | Native storage, Vulkan/accelerator interop, handle lifecycle, package metadata, supported API contracts |
 | Neurus-Lib | Submodule revision and selected environment pins |
 | Neurus | Interpreter/device lifecycle, graph, Editor operations, submissions |
 
@@ -30,17 +40,20 @@ discovery. Application builds must select the same interpreter used at runtime.
 
 ## GPU boundary
 
-Neurus probes Vulkan external-buffer support before device creation, allocates
-dedicated device-local buffers, and records image pack/unpack commands. It owns
-the Vulkan allocations and their exported handles. Bridge matches the CUDA
-device by UUID, imports each handle, and presents a CUDA DLPack tensor. The host
-remains the sole Vulkan submission authority.
+Neurus-Bridge queries the Vulkan physical device for the backend it can provide
+and returns the required device extensions and external-memory handle type.
+Neurus enables those extensions, allocates dedicated device-local buffers with
+the returned handle type, and records image pack/unpack commands. Neurus owns
+the Vulkan allocations and submissions; Bridge owns the exported native handle
+and its lifetime through `ExternalBuffer`.
 
-The first GPU route uses host completion waits between Vulkan and CUDA. DLPack
-stream negotiation does not replace Vulkan/CUDA external semaphores; external
-timeline waits/signals remain future work. GPU resources survive Python leases
-and completion of all Vulkan/CUDA users. Failed model execution never enqueues
-an unfulfillable wait in the Vulkan queue.
+Bridge matches the accelerator device by Vulkan UUID, imports each exported
+handle, presents backend DLPack tensors and owns the import/transfer API. The
+host remains the sole Vulkan submission authority. The first GPU route uses host
+completion waits between Vulkan and the accelerator. DLPack stream negotiation
+does not replace external semaphores; external timeline waits/signals remain
+future work. GPU resources survive Python leases and completion of all users.
+Failed model execution never enqueues an unfulfillable wait in the Vulkan queue.
 
 CPU staging in Neurus remains the fallback. Metal/MPS execution and native
 zero-copy Metal sharing are separate future capabilities.

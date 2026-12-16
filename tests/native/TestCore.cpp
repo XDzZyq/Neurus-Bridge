@@ -1,3 +1,4 @@
+#include "neurus_bridge/Backend.hpp"
 #include "neurus_bridge/NeurusBridge.hpp"
 
 #include <cstdint>
@@ -54,6 +55,22 @@ void checkLifetime()
 	lease->deleter(lease);
 }
 
+void checkBackendNames()
+{
+	require(ParseBackendPreference("auto") == BackendPreference::Automatic, "auto preference");
+	require(ParseBackendPreference("cpu") == BackendPreference::Cpu, "cpu preference");
+	require(ParseBackendPreference("cuda") == BackendPreference::Cuda, "cuda preference");
+	require(BackendPreferenceName(BackendPreference::Automatic) == "auto", "auto name");
+	require(BackendPreferenceName(BackendPreference::Cpu) == "cpu", "cpu name");
+	require(BackendPreferenceName(BackendPreference::Cuda) == "cuda", "cuda name");
+	require(ParseBackend("cpu") == Backend::Cpu, "cpu backend");
+	require(ParseBackend("cuda") == Backend::Cuda, "cuda backend");
+	require(BackendName(Backend::Cpu) == "cpu", "cpu backend name");
+	require(BackendName(Backend::Cuda) == "cuda", "cuda backend name");
+	rejects<std::invalid_argument>([] { ParseBackendPreference("unknown"); });
+	rejects<std::invalid_argument>([] { ParseBackend("unknown"); });
+}
+
 void checkMetadata()
 {
 	rejects<std::invalid_argument>([] { TensorBuffer buffer({{-1}, DType::Float32}); });
@@ -80,6 +97,7 @@ int main()
 	{
 		checkStorage();
 		checkLifetime();
+		checkBackendNames();
 		checkMetadata();
 		std::cout << "CPU storage, DLPack ownership and bounds checks passed\n";
 		return 0;

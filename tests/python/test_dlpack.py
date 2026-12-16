@@ -108,7 +108,7 @@ def test_allocation_bounds():
 
 
 @pytest.mark.parametrize("native_cuda", [None, False, True])
-def test_public_cuda_capability_follows_native_extension(monkeypatch, native_cuda):
+def test_public_accelerator_exports_follow_native_extension(monkeypatch, native_cuda):
     import importlib.util
     from pathlib import Path
     from types import ModuleType
@@ -118,12 +118,11 @@ def test_public_cuda_capability_follows_native_extension(monkeypatch, native_cud
     native = ModuleType("neurus_bridge._native")
     native.NeurusBridge = NeurusBridge
     native.TensorBuffer = neurus_bridge.TensorBuffer
-    if native_cuda is not None:
-        native.cuda_backend = native_cuda
+    native.BackendSelection = neurus_bridge.BackendSelection
+    native.select_backend = lambda preference, uuid: None
+    native.external_memory_backend = "cuda" if native_cuda else None
     if native_cuda:
-        native.CudaBuffer = object
-        native.cuda_device_for_uuid = lambda uuid: -1
-        native.import_cuda_memory = lambda *args: None
+        native.ExternalTensor = object
     monkeypatch.setitem(sys.modules, "neurus_bridge._native", native)
 
     spec = importlib.util.spec_from_file_location(
@@ -132,7 +131,12 @@ def test_public_cuda_capability_follows_native_extension(monkeypatch, native_cud
     facade = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(facade)
 
-    assert facade.cuda_backend is (native_cuda is True)
-    assert ("CudaBuffer" in facade.__all__) is (native_cuda is True)
-    assert ("cuda_device_for_uuid" in facade.__all__) is (native_cuda is True)
-    assert ("import_cuda_memory" in facade.__all__) is (native_cuda is True)
+    assert facade.external_memory_backend is ("cuda" if native_cuda else None)
+    assert ("ExternalTensor" in facade.__all__) is (native_cuda is True)
+    assert facade.select_backend is native.select_backend
+
+
+def test_select_backend_prefers_explicit_cpu():
+    from neurus_bridge import select_backend
+
+    assert select_backend("cpu", bytes(16)) is None

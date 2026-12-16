@@ -4,12 +4,14 @@ project(NeurusBridge VERSION 0.1.0 LANGUAGES CXX)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 option(NEURUS_BRIDGE_BUILD_PYTHON "Build the Python extension" OFF)
+option(NEURUS_BRIDGE_BUILD_VULKAN "Build the Vulkan external-memory interop library" OFF)
 option(NEURUS_BRIDGE_BUILD_TESTS "Build standalone native tests" ${PROJECT_IS_TOP_LEVEL})
 
 add_library(neurus_bridge_core STATIC
 	src/TensorSpec.cpp
 	src/TensorBuffer.cpp
 	src/NeurusBridge.cpp
+	src/Backend.cpp
 )
 add_library(NeurusBridge::Core ALIAS neurus_bridge_core)
 set_target_properties(neurus_bridge_core PROPERTIES
@@ -26,6 +28,41 @@ target_include_directories(neurus_bridge_core
 )
 add_subdirectory(src/platform)
 
+if(NEURUS_BRIDGE_BUILD_VULKAN)
+	if(NOT TARGET Vulkan::Vulkan)
+		if(UNIX AND NOT APPLE AND DEFINED ENV{VULKAN_SDK}
+		   AND EXISTS "$ENV{VULKAN_SDK}/lib/VulkanLoader/lib/libvulkan.so"
+		   AND NOT Vulkan_LIBRARY)
+			set(Vulkan_LIBRARY "$ENV{VULKAN_SDK}/lib/VulkanLoader/lib/libvulkan.so" CACHE FILEPATH
+				"Vulkan loader library" FORCE)
+		endif()
+		find_package(Vulkan REQUIRED)
+	endif()
+	add_library(neurus_bridge_vulkan STATIC
+		src/VulkanInterop.cpp
+		src/ExternalBuffer.cpp
+		${NEURUS_BRIDGE_VULKAN_PLATFORM_SOURCE}
+	)
+	add_library(NeurusBridge::Vulkan ALIAS neurus_bridge_vulkan)
+	set_target_properties(neurus_bridge_vulkan PROPERTIES
+		EXPORT_NAME Vulkan
+		POSITION_INDEPENDENT_CODE ON
+	)
+	target_compile_features(neurus_bridge_vulkan PUBLIC cxx_std_20)
+	target_include_directories(neurus_bridge_vulkan
+		PUBLIC
+			$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+			$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+		PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+	)
+	target_link_libraries(neurus_bridge_vulkan PUBLIC NeurusBridge::Core Vulkan::Vulkan)
+	if(WIN32)
+		target_compile_definitions(neurus_bridge_vulkan PRIVATE VK_USE_PLATFORM_WIN32_KHR)
+	endif()
+	install(TARGETS neurus_bridge_vulkan EXPORT NeurusBridgeTargets
+		ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+endif()
+
 if(NEURUS_BRIDGE_BUILD_PYTHON)
 	set(PYBIND11_FINDPYTHON ON)
 	find_package(Python REQUIRED COMPONENTS Interpreter Development.Module)
@@ -38,7 +75,7 @@ if(NEURUS_BRIDGE_BUILD_PYTHON)
 	if(WIN32)
 		find_package(CUDAToolkit QUIET)
 		if(CUDAToolkit_FOUND)
-			target_sources(_native PRIVATE src/platform/win/CudaBuffer.cpp)
+			target_sources(_native PRIVATE src/platform/win/ExternalTensor.cpp)
 			target_link_libraries(_native PRIVATE CUDA::cudart_static)
 			target_compile_definitions(_native PRIVATE NEURUS_BRIDGE_WITH_CUDA=1)
 		endif()

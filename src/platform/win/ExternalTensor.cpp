@@ -1,4 +1,4 @@
-#include "bindings/python/CudaBuffer.hpp"
+#include "bindings/python/ExternalTensor.hpp"
 
 #include <cuda_runtime_api.h>
 
@@ -23,10 +23,12 @@ void CheckCuda(cudaError_t result, const char* operation)
 
 } // namespace
 
-struct CudaBuffer::Storage
+struct ExternalTensor::Storage
 {
-	Storage(std::uintptr_t handle, std::size_t bytes, TensorSpec description, int deviceId)
-		: spec(std::move(description)), allocationSize(bytes), device(deviceId)
+	Storage(std::uintptr_t handle, std::size_t bytes, TensorSpec description, int deviceId,
+	        std::string backendName)
+		: spec(std::move(description)), allocationSize(bytes), device(deviceId),
+		  backend(std::move(backendName))
 	{
 		if (!handle || !allocationSize || !spec.ByteSize() ||
 		    spec.ByteSize() > allocationSize || device < 0)
@@ -63,6 +65,7 @@ struct CudaBuffer::Storage
 	TensorSpec spec;
 	std::size_t allocationSize;
 	int device;
+	std::string backend;
 	cudaExternalMemory_t external = nullptr;
 	void* data = nullptr;
 };
@@ -72,7 +75,7 @@ namespace {
 template<class Managed>
 struct Export
 {
-	explicit Export(CudaBuffer buffer)
+	explicit Export(ExternalTensor buffer)
 		: lease(std::move(buffer)), shape(lease.Spec().shape), strides(lease.Spec().Strides())
 	{
 		managed.manager_ctx = this;
@@ -83,7 +86,7 @@ struct Export
 			shape.data(), strides.data(), 0};
 	}
 
-	CudaBuffer lease;
+	ExternalTensor lease;
 	std::vector<int64_t> shape;
 	std::vector<int64_t> strides;
 	Managed managed{};
@@ -91,30 +94,32 @@ struct Export
 
 } // namespace
 
-CudaBuffer::CudaBuffer(std::uintptr_t handle, std::size_t allocationSize,
-	                   TensorSpec spec, int device)
-	: m_storage(std::make_shared<Storage>(handle, allocationSize, std::move(spec), device))
+ExternalTensor::ExternalTensor(std::uintptr_t handle, std::size_t allocationSize,
+	                           TensorSpec spec, int device, std::string backend)
+	: m_storage(std::make_shared<Storage>(handle, allocationSize, std::move(spec), device,
+	                                      std::move(backend)))
 {
 }
 
-const TensorSpec& CudaBuffer::Spec() const { return m_storage->spec; }
-std::size_t CudaBuffer::ByteSize() const { return m_storage->spec.ByteSize(); }
-int CudaBuffer::Device() const { return m_storage->device; }
-void* CudaBuffer::Data() const { return m_storage->data; }
+const TensorSpec& ExternalTensor::Spec() const { return m_storage->spec; }
+std::size_t ExternalTensor::ByteSize() const { return m_storage->spec.ByteSize(); }
+int ExternalTensor::Device() const { return m_storage->device; }
+const std::string& ExternalTensor::Backend() const { return m_storage->backend; }
+void* ExternalTensor::Data() const { return m_storage->data; }
 
-DLManagedTensor* CudaBuffer::ExportDLPack() const
+DLManagedTensor* ExternalTensor::ExportDLPack() const
 {
 	return &(new Export<DLManagedTensor>(*this))->managed;
 }
 
-DLManagedTensorVersioned* CudaBuffer::ExportDLPackVersioned() const
+DLManagedTensorVersioned* ExternalTensor::ExportDLPackVersioned() const
 {
 	auto* result = new Export<DLManagedTensorVersioned>(*this);
 	result->managed.version = {1, 0};
 	return &result->managed;
 }
 
-int FindCudaDevice(const std::array<std::uint8_t, 16>& uuid)
+int FindExternalDevice(const std::array<std::uint8_t, 16>& uuid)
 {
 	int count = 0;
 	if (cudaGetDeviceCount(&count) != cudaSuccess) return -1;
@@ -126,6 +131,12 @@ int FindCudaDevice(const std::array<std::uint8_t, 16>& uuid)
 			return device;
 	}
 	return -1;
+}
+
+void SynchronizeExternalDevice(int device)
+{
+	CheckCuda(cudaSetDevice(device), "cudaSetDevice");
+	CheckCuda(cudaDeviceSynchronize(), "cudaDeviceSynchronize");
 }
 
 } // namespace neurus::bridge

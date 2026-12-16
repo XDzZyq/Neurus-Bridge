@@ -7,7 +7,9 @@
    shader distribution and host completion dependency.
 3. **CUDA shared buffers (implemented on Windows):** device UUID matching,
    capability probes, exportable dedicated Vulkan allocations, retained OS
-   handles and CUDA DLPack imports. Host waits serialize Vulkan and CUDA.
+   handles and CUDA DLPack imports. Bridge owns backend probing, handle export
+   and lifetime, and the generic selection/import API; Neurus owns Vulkan
+   allocations and submissions. Host waits serialize Vulkan and CUDA.
 4. **Asynchronous synchronization:** external timelines, ownership transfers,
    submission segments, failed invocation recovery, generation/lease retirement.
 5. **Neurus integration (implemented):** pin the independently published bridge under
