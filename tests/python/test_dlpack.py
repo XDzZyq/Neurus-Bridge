@@ -150,7 +150,7 @@ def test_select_backend_prefers_explicit_cpu():
     selection = select_backend("cpu", bytes(16))
     assert isinstance(selection, BackendSelection)
     assert selection.name == "cpu"
-    assert selection.device_index == -1
+    assert selection.device_index == 0
     selection.synchronize()
 
 
@@ -159,7 +159,7 @@ def test_select_backend_automatic_resolves_for_uuid():
     assert selection is not None
     assert selection.name in {"cpu", "cuda"}
     if selection.name == "cpu":
-        assert selection.device_index == -1
+        assert selection.device_index == 0
     selection.synchronize()
 
 

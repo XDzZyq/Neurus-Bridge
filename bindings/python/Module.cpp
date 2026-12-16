@@ -176,7 +176,7 @@ ExternalTensor ImportSelectionExternalMemory(const BackendSelection& selection,
 	case Backend::Cpu:
 		if (kind != ExternalMemoryKind::HostPointer)
 			throw py::value_error("CPU external-memory import requires kind='host'");
-		if (selection.deviceIndex != -1)
+		if (selection.deviceIndex != 0)
 			throw std::runtime_error("CPU backend selection has an invalid device index");
 		return ExternalTensor::FromHostPointer(handle, allocationSize, std::move(spec));
 	case Backend::Cuda:

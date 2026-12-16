@@ -1,6 +1,6 @@
 #include "neurus_bridge/Cuda.hpp"
 
-#include "CudaProbe.hpp"
+#include "backends/cuda/CudaProbe.hpp"
 #include "platforms/NativeHandle.hpp"
 
 #include <cuda_runtime_api.h>
@@ -109,7 +109,7 @@ ExternalTensor ImportCudaExternalMemory(std::uintptr_t handle, std::size_t alloc
 
 std::optional<BackendSelection> FindCudaBackend(const DeviceUuid& deviceUuid)
 {
-	const auto deviceIndex = detail::FindCudaDeviceIndex(deviceUuid);
+	const auto deviceIndex = backends::cuda::FindDeviceIndex(deviceUuid);
 	if (!deviceIndex)
 		return std::nullopt;
 	return BackendSelection{Backend::Cuda, *deviceIndex, deviceUuid};

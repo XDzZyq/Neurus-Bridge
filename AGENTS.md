@@ -10,8 +10,10 @@ bindings. Read README.md and docs/architecture.md before extending its APIs.
   dynamic libraries, Vulkan handle translation).
 - Execution backends and OS platforms are separate concerns: generic backend
   code lives in src/backends or Core with no OS branches or per-OS files.
-  Backend targets are independent; a platform may build several backends at
-  once (each adds itself to `NEURUS_BRIDGE_BACKEND_TARGETS`).
+  CPU is the always-built backend in src/backends/cpu (compiled into Core);
+  its `FindDeviceIndex` forces CPU device index 0. Backend targets are
+  independent; a platform may build several backends at once (each adds itself
+  to `NEURUS_BRIDGE_BACKEND_TARGETS`).
 - The host owns Python initialization, Vulkan allocations and queue submissions;
   Bridge owns backend selection, external-memory handle export/lifetime and
   accelerator imports.

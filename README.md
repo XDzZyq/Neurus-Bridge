@@ -24,8 +24,10 @@ CPU and CUDA selections plus `ExternalTensor` in every build.
 OS platforms and execution backends are orthogonal: `src/platforms` provides
 only OS primitives (aligned allocation, native handle preparation/closing,
 dynamic library loading, Vulkan handle translation), while generic backend code
-lives in Core and `src/backends/cuda` with no OS preprocessor branches and no
-per-OS backend files.
+lives in `src/backends/` with no OS preprocessor branches and no per-OS backend
+files. CPU is the always-built backend in `src/backends/cpu` (device index
+`0`, compiled into Core); optional accelerator backends are independent targets,
+such as `src/backends/cuda` behind `neurus_bridge_cuda`.
 
 **Not implemented in Bridge:** Vulkan image packing, external semaphores, Metal
 imports, render-graph execution, backward through the bridge, or any neural

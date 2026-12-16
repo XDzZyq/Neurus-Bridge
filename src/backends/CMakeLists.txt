@@ -1,6 +1,7 @@
 # Backend targets are independent of the platform layer and of each other.
 # Each block checks only its own build capability, so one platform may build
-# several backend targets in the same configuration.
+# several backend targets in the same configuration. CPU is built into Core
+# (always available) and lives in cpu/.
 
 if(WIN32 OR (UNIX AND NOT APPLE))
 	find_package(CUDAToolkit QUIET)

@@ -1,11 +1,11 @@
-#include "CudaProbe.hpp"
+#include "backends/cuda/CudaProbe.hpp"
 
 #include "platforms/DynamicLibrary.hpp"
 
 #include <cstring>
 #include <optional>
 
-namespace neurus::bridge::detail
+namespace neurus::bridge::backends::cuda
 {
 
 namespace
@@ -34,7 +34,7 @@ Function Resolve(const platform::DynamicLibrary& library, const char* name)
 
 }  // namespace
 
-std::optional<int> FindCudaDeviceIndex(const DeviceUuid& deviceUuid)
+std::optional<int> FindDeviceIndex(const DeviceUuid& deviceUuid)
 {
 	const char* libraryName = platform::CudaDriverLibraryName();
 	if (!libraryName)
@@ -71,4 +71,4 @@ std::optional<int> FindCudaDeviceIndex(const DeviceUuid& deviceUuid)
 	return std::nullopt;
 }
 
-}  // namespace neurus::bridge::detail
+}  // namespace neurus::bridge::backends::cuda

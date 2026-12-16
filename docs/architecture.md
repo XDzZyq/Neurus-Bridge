@@ -7,13 +7,13 @@ are owned by each export. Consumers must follow DLPack's exactly-once deletion
 and capsule-renaming contracts.
 
 `Backend.hpp` defines `DeviceUuid`, `Backend`, `BackendPreference` and
-`BackendSelection` (`deviceIndex = -1` for CPU). `ResolveBackend` is a pure
+`BackendSelection` (`deviceIndex = 0` for CPU). `ResolveBackend` is a pure
 selection service: CPU preference resolves to CPU, Automatic resolves to the
 supplied CUDA selection when present and CPU otherwise, and forced Cuda resolves
 to the supplied CUDA selection or `std::nullopt`. `SelectBackend(preference,
 deviceUuid)` is the stateless service that probes the CUDA driver for a
 matching device UUID through the platform dynamic-library primitive and resolves
-the result through `ResolveBackend`; the generic probe in `src/CudaProbe.cpp`
+the result through `ResolveBackend`; the generic probe in `src/backends/cuda/CudaProbe.cpp`
 dynamically loads the driver (no CUDA runtime link in Core, so it cannot shadow
 PyTorch's bundled runtime). Python `select_backend` and C++ callers share this
 service.
@@ -30,7 +30,11 @@ view. `ExternalTensor::FromHostPointer` validates a nonzero pointer, a nonzero
 allocation size at least the contiguous tensor byte size with overflow checks,
 and returns a CPU tensor with device `(kDLCPU, 0)`. Exporting retains the
 optional lease; the deleter frees only the wrapper/lease and never the host
-memory.
+memory. CPU is the always-built backend in `src/backends/cpu`: its
+`FindDeviceIndex` returns the single CPU device index `0`, its
+`ImportExternalMemory` implements host-pointer wrapping, and `Synchronize` is a
+no-op. Every backend exposes the same internal probe shape; CUDA's generic
+probe lives in `src/backends/cuda/CudaProbe.{hpp,cpp}`.
 
 `src/platforms` implements OS primitives only, selected by CMake: aligned host
 allocation (`Allocation.{hpp,cpp}`), native handle classification, CUDA handle

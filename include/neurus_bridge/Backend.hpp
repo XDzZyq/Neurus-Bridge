@@ -25,11 +25,11 @@ enum class Backend
 	Cuda,
 };
 
-/// Resolved backend for a Vulkan device. CPU selections use deviceIndex = -1.
+/// Resolved backend for a Vulkan device. CPU selections use deviceIndex = 0.
 struct BackendSelection
 {
 	Backend backend = Backend::Cpu;
-	int deviceIndex = -1;
+	int deviceIndex = 0;
 	DeviceUuid deviceUuid{};
 };
 

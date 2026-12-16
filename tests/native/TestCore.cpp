@@ -84,7 +84,7 @@ void checkBackendResolution()
 	const BackendSelection cuda{Backend::Cuda, 2, uuid};
 
 	const auto cpu = ResolveBackend(BackendPreference::Cpu, uuid, cuda);
-	require(cpu && cpu->backend == Backend::Cpu && cpu->deviceIndex == -1 &&
+	require(cpu && cpu->backend == Backend::Cpu && cpu->deviceIndex == 0 &&
 		cpu->deviceUuid == uuid, "CPU preference must select CPU even with CUDA available");
 	const auto automaticCuda = ResolveBackend(BackendPreference::Automatic, uuid, cuda);
 	require(automaticCuda && automaticCuda->backend == Backend::Cuda &&
@@ -92,7 +92,7 @@ void checkBackendResolution()
 		"Automatic preference must select available CUDA");
 	const auto automaticCpu = ResolveBackend(BackendPreference::Automatic, uuid, std::nullopt);
 	require(automaticCpu && automaticCpu->backend == Backend::Cpu &&
-		automaticCpu->deviceIndex == -1 && automaticCpu->deviceUuid == uuid,
+		automaticCpu->deviceIndex == 0 && automaticCpu->deviceUuid == uuid,
 		"Automatic preference must fall back to CPU");
 	const auto forcedCuda = ResolveBackend(BackendPreference::Cuda, uuid, cuda);
 	require(forcedCuda && forcedCuda->backend == Backend::Cuda &&
@@ -104,7 +104,7 @@ void checkBackendResolution()
 	const DeviceUuid absent{};
 	const auto selectedCpu = SelectBackend(BackendPreference::Cpu, absent);
 	require(selectedCpu && selectedCpu->backend == Backend::Cpu &&
-		selectedCpu->deviceIndex == -1 && selectedCpu->deviceUuid == absent,
+		selectedCpu->deviceIndex == 0 && selectedCpu->deviceUuid == absent,
 		"SelectBackend CPU preference must work without CUDA");
 	const auto selectedAutomatic = SelectBackend(BackendPreference::Automatic, absent);
 	require(selectedAutomatic && selectedAutomatic->backend == Backend::Cpu,

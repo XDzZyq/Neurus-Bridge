@@ -1,6 +1,7 @@
 #include "neurus_bridge/Backend.hpp"
 
-#include "CudaProbe.hpp"
+#include "backends/cpu/CpuBackend.hpp"
+#include "backends/cuda/CudaProbe.hpp"
 
 #include <stdexcept>
 #include <string>
@@ -56,11 +57,15 @@ std::optional<BackendSelection> ResolveBackend(BackendPreference preference,
 	switch (preference)
 	{
 	case BackendPreference::Cpu:
-		return BackendSelection{Backend::Cpu, -1, deviceUuid};
+		return BackendSelection{backends::cpu::kBackend,
+			backends::cpu::FindDeviceIndex(deviceUuid).value_or(backends::cpu::kDeviceIndex),
+			deviceUuid};
 	case BackendPreference::Automatic:
 		if (cudaSelection)
 			return cudaSelection;
-		return BackendSelection{Backend::Cpu, -1, deviceUuid};
+		return BackendSelection{backends::cpu::kBackend,
+			backends::cpu::FindDeviceIndex(deviceUuid).value_or(backends::cpu::kDeviceIndex),
+			deviceUuid};
 	case BackendPreference::Cuda:
 		return cudaSelection;
 	}
@@ -73,8 +78,10 @@ std::optional<BackendSelection> SelectBackend(BackendPreference preference,
 	std::optional<BackendSelection> cudaSelection;
 	if (preference != BackendPreference::Cpu)
 	{
-		if (const auto deviceIndex = detail::FindCudaDeviceIndex(deviceUuid))
+		if (const auto deviceIndex = backends::cuda::FindDeviceIndex(deviceUuid))
+		{
 			cudaSelection = BackendSelection{Backend::Cuda, *deviceIndex, deviceUuid};
+		}
 	}
 	return ResolveBackend(preference, deviceUuid, cudaSelection);
 }

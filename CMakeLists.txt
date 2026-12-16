@@ -16,7 +16,9 @@ add_library(neurus_bridge_core STATIC
 	src/ExternalTensor.cpp
 	src/NeurusBridge.cpp
 	src/Backend.cpp
-	src/CudaProbe.cpp
+	src/backends/cpu/ExternalTensor.cpp
+	# The CUDA driver probe has no CUDA dependency; Core owns selection.
+	src/backends/cuda/CudaProbe.cpp
 )
 add_library(NeurusBridge::Core ALIAS neurus_bridge_core)
 set_target_properties(neurus_bridge_core PROPERTIES
