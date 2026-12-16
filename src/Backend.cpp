@@ -47,4 +47,22 @@ std::string_view BackendName(Backend backend)
 	throw std::invalid_argument("Unknown neural backend");
 }
 
+std::optional<BackendSelection> ResolveBackend(BackendPreference preference,
+	const DeviceUuid& deviceUuid,
+	const std::optional<BackendSelection>& cudaSelection)
+{
+	switch (preference)
+	{
+	case BackendPreference::Cpu:
+		return BackendSelection{Backend::Cpu, -1, deviceUuid};
+	case BackendPreference::Automatic:
+		if (cudaSelection)
+			return cudaSelection;
+		return BackendSelection{Backend::Cpu, -1, deviceUuid};
+	case BackendPreference::Cuda:
+		return cudaSelection;
+	}
+	throw std::invalid_argument("Unknown neural backend preference");
+}
+
 }  // namespace neurus::bridge

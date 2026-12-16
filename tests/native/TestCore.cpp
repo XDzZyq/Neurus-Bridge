@@ -1,10 +1,15 @@
 #include "neurus_bridge/Backend.hpp"
+#include "neurus_bridge/ExternalMemory.hpp"
+#include "neurus_bridge/ExternalTensor.hpp"
 #include "neurus_bridge/NeurusBridge.hpp"
 
+#include <array>
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <stdexcept>
+#include <vector>
 
 using namespace neurus::bridge;
 
@@ -71,6 +76,148 @@ void checkBackendNames()
 	rejects<std::invalid_argument>([] { ParseBackend("unknown"); });
 }
 
+void checkBackendResolution()
+{
+	DeviceUuid uuid{};
+	for (std::uint8_t i = 0; i < uuid.size(); ++i)
+		uuid[i] = static_cast<std::uint8_t>(i + 1);
+	const BackendSelection cuda{Backend::Cuda, 2, uuid};
+
+	const auto cpu = ResolveBackend(BackendPreference::Cpu, uuid, cuda);
+	require(cpu && cpu->backend == Backend::Cpu && cpu->deviceIndex == -1 &&
+		cpu->deviceUuid == uuid, "CPU preference must select CPU even with CUDA available");
+	const auto automaticCuda = ResolveBackend(BackendPreference::Automatic, uuid, cuda);
+	require(automaticCuda && automaticCuda->backend == Backend::Cuda &&
+		automaticCuda->deviceIndex == 2 && automaticCuda->deviceUuid == uuid,
+		"Automatic preference must select available CUDA");
+	const auto automaticCpu = ResolveBackend(BackendPreference::Automatic, uuid, std::nullopt);
+	require(automaticCpu && automaticCpu->backend == Backend::Cpu &&
+		automaticCpu->deviceIndex == -1 && automaticCpu->deviceUuid == uuid,
+		"Automatic preference must fall back to CPU");
+	const auto forcedCuda = ResolveBackend(BackendPreference::Cuda, uuid, cuda);
+	require(forcedCuda && forcedCuda->backend == Backend::Cuda &&
+		forcedCuda->deviceIndex == 2 && forcedCuda->deviceUuid == uuid,
+		"Cuda preference must select available CUDA");
+	require(!ResolveBackend(BackendPreference::Cuda, uuid, std::nullopt),
+		"Cuda preference must be unavailable without a matching CUDA device");
+}
+
+void checkExternalMemoryView()
+{
+	ExternalMemoryView defaultView;
+	require(defaultView.kind == ExternalMemoryKind::OpaqueHandle &&
+		defaultView.nativeHandle == 0 && defaultView.allocationSize == 0,
+		"Default external memory view must be an empty opaque handle");
+	ExternalMemoryView host{ExternalMemoryKind::HostPointer, 0x1234, 4096};
+	require(host.kind == ExternalMemoryKind::HostPointer &&
+		host.nativeHandle == 0x1234 && host.allocationSize == 4096,
+		"External memory view field layout");
+}
+
+void checkExternalTensorCpu()
+{
+	std::array<float, 6> host{};
+	auto tensor = ExternalTensor::FromHostPointer(
+		reinterpret_cast<std::uintptr_t>(host.data()), sizeof(host),
+		{{2, 3}, DType::Float32});
+	require(tensor.Backend() == "cpu" && tensor.Device() == 0, "Incorrect CPU external metadata");
+	require(tensor.Data() == host.data() && tensor.ByteSize() == 24,
+		"CPU external tensor must alias host memory");
+	require(tensor.Spec().shape.size() == 2 && tensor.Spec().shape[0] == 2 &&
+		tensor.Spec().shape[1] == 3, "Incorrect CPU external shape");
+
+	auto* legacy = tensor.ExportDLPack();
+	require(legacy->dl_tensor.data == host.data(), "CPU export must not copy host memory");
+	require(legacy->dl_tensor.device.device_type == kDLCPU &&
+		legacy->dl_tensor.device.device_id == 0, "Incorrect CPU export device");
+	require(legacy->dl_tensor.ndim == 2 && legacy->dl_tensor.strides[0] == 3 &&
+		legacy->dl_tensor.strides[1] == 1, "Incorrect CPU export strides");
+	static_cast<float*>(legacy->dl_tensor.data)[4] = 3.0f;
+	require(host[4] == 3.0f, "CPU export must write through to host memory");
+	legacy->deleter(legacy);
+	host[2] = 7.0f;
+	require(host[2] == 7.0f, "CPU external deleter must not free host memory");
+
+	auto* versioned = tensor.ExportDLPackVersioned();
+	require(versioned->version.major == 1 && versioned->version.minor == 0 &&
+		versioned->flags == 0, "Incorrect CPU external versioned export");
+	require(versioned->dl_tensor.device.device_type == kDLCPU &&
+		versioned->dl_tensor.device.device_id == 0, "Incorrect versioned CPU export device");
+	versioned->deleter(versioned);
+}
+
+void checkExternalTensorLease()
+{
+	auto owner = std::make_shared<int>(42);
+	DLManagedTensor* exported = nullptr;
+	{
+		float value = 1.0f;
+		ExternalTensor tensor(&value, kDLCPU, 0, {{1}, DType::Float32}, "cpu", owner);
+		exported = tensor.ExportDLPack();
+	}
+	require(owner.use_count() == 2, "External export must retain the lease");
+	require(exported->dl_tensor.data != nullptr, "External export lost its data pointer");
+	exported->deleter(exported);
+	require(owner.use_count() == 1, "External deleter must release the lease");
+}
+
+void checkExternalTensorValidation()
+{
+	const TensorSpec spec{{2, 3}, DType::Float32};
+	std::array<float, 6> host{};
+	const auto pointer = reinterpret_cast<std::uintptr_t>(host.data());
+	rejects<std::invalid_argument>([&]
+	{
+		ExternalTensor::FromHostPointer(0, sizeof(host), spec);
+	});
+	rejects<std::invalid_argument>([&]
+	{
+		ExternalTensor::FromHostPointer(pointer, 0, spec);
+	});
+	rejects<std::invalid_argument>([&]
+	{
+		ExternalTensor::FromHostPointer(pointer, sizeof(host) - 1, spec);
+	});
+	rejects<std::invalid_argument>([&]
+	{
+		ExternalTensor::FromHostPointer(pointer, sizeof(host), {{-1}, DType::Float32});
+	});
+	rejects<std::invalid_argument>([&]
+	{
+		ExternalTensor::FromHostPointer(pointer, sizeof(host),
+			{std::vector<int64_t>(33, 1), DType::Float32});
+	});
+	rejects<std::overflow_error>([&]
+	{
+		ExternalTensor::FromHostPointer(pointer, sizeof(host),
+			{{std::numeric_limits<int64_t>::max(), 2}, DType::Float32});
+	});
+	rejects<std::overflow_error>([&]
+	{
+		ExternalTensor::FromHostPointer(std::numeric_limits<std::uintptr_t>::max(), 16,
+			{{1}, DType::Float64});
+	});
+	rejects<std::invalid_argument>([&]
+	{
+		ExternalTensor(nullptr, kDLCPU, 0, spec, "cpu");
+	});
+	rejects<std::invalid_argument>([&]
+	{
+		ExternalTensor(host.data(), kDLCPU, 1, spec, "cpu");
+	});
+	rejects<std::invalid_argument>([&]
+	{
+		ExternalTensor(host.data(), kDLCUDA, -1, spec, "cuda");
+	});
+	rejects<std::invalid_argument>([&]
+	{
+		ExternalTensor(host.data(), kDLCPU, 0, spec, "");
+	});
+	auto empty = ExternalTensor::FromHostPointer(pointer, 1, {{0, 3}, DType::Float32});
+	require(empty.ByteSize() == 0 && empty.Data() == host.data(),
+		"Zero-size host view must be allowed within a nonzero allocation");
+}
+
 void checkMetadata()
 {
 	rejects<std::invalid_argument>([] { TensorBuffer buffer({{-1}, DType::Float32}); });
@@ -98,8 +245,13 @@ int main()
 		checkStorage();
 		checkLifetime();
 		checkBackendNames();
+		checkBackendResolution();
+		checkExternalMemoryView();
+		checkExternalTensorCpu();
+		checkExternalTensorLease();
+		checkExternalTensorValidation();
 		checkMetadata();
-		std::cout << "CPU storage, DLPack ownership and bounds checks passed\n";
+		std::cout << "CPU storage, external tensors, DLPack ownership and bounds checks passed\n";
 		return 0;
 	}
 	catch (const std::exception& error)

@@ -57,7 +57,7 @@ std::uint64_t ExternalBuffer::Handle() const
 
 ExternalMemoryView ExternalBuffer::View() const
 {
-	return {Handle(), m_allocationSize};
+	return {ExternalMemoryKind::OpaqueHandle, Handle(), m_allocationSize};
 }
 
 }  // namespace neurus::bridge

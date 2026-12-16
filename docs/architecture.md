@@ -1,40 +1,78 @@
 # Architecture and boundaries
 
-The core library owns allocations and reference-counted storage leases. DLPack
-exports retain a lease until their native deleter is called. The deleter never
-calls Python. Exported shape/stride arrays are owned by each export. Consumers
-must follow DLPack's exactly-once deletion and capsule-renaming contracts.
+The core library owns allocations, reference-counted storage leases and
+stateless backend resolution. DLPack exports retain a lease until their native
+deleter is called. The deleter never calls Python. Exported shape/stride arrays
+are owned by each export. Consumers must follow DLPack's exactly-once deletion
+and capsule-renaming contracts.
+
+`Backend.hpp` defines `DeviceUuid`, `Backend`, `BackendPreference` and
+`BackendSelection` (`deviceIndex = -1` for CPU). `ResolveBackend` is a pure
+selection service: CPU preference resolves to CPU, Automatic resolves to the
+supplied CUDA selection when present and CPU otherwise, and forced Cuda resolves
+to the supplied CUDA selection or `std::nullopt`. `select_backend` in Python
+composes the same Core resolution with the optional CUDA provider.
+
+`ExternalMemory.hpp` tags each `ExternalMemoryView` with an explicit
+`ExternalMemoryKind` and `allocationSize`. `OpaqueHandle` describes an exported
+accelerator OS handle (CUDA opaque fd or Win32 handle); `HostPointer` describes
+mapped host-visible memory passed as a raw address. Imports validate the kind
+against the selected backend, so a mismatched kind fails explicitly rather than
+being interpreted as the wrong pointer type.
+
+`ExternalTensor` in Core is a backend-neutral, Vulkan-free and CUDA-free DLPack
+view. `ExternalTensor::FromHostPointer` validates a nonzero pointer, a nonzero
+allocation size at least the contiguous tensor byte size with overflow checks,
+and returns a CPU tensor with device `(kDLCPU, 0)`. Exporting retains the
+optional lease; the deleter frees only the wrapper/lease and never the host
+memory.
 
 `src/platform/{win,linux,mac}` implements aligned host allocation and the
-platform half of the optional Vulkan interop target. Its CMake file selects one
-implementation; common source has no OS preprocessor branches. Windows and
+platform halves of the optional Vulkan and CUDA targets. Its CMake file selects
+one implementation; common source has no OS preprocessor branches. Windows and
 Linux probe Vulkan external-buffer support, enable the backend's device
 extension, export opaque native handles from host-owned Vulkan memory and close
 them through the backend. Windows uses `VK_KHR_external_memory_win32` with an
 opaque Win32 handle; Linux uses `VK_KHR_external_memory_fd` with an opaque POSIX
 file descriptor. macOS provides POSIX host allocation and explicitly reports no
-external memory interop. Accelerator backend selection is separate from OS
-selection.
+external memory interop. Execution backends and OS platforms are separate
+concerns.
 
 `neurus_bridge_vulkan` is an optional target requiring the Vulkan SDK. It uses
 the raw Vulkan C API so the core stays Vulkan-free and other consumers do not
 need a specific Vulkan-HPP version. `neurus::bridge::ExternalBuffer` takes the
 host's `VkDevice` and `VkDeviceMemory`, generates the backend-selected native
-handle lazily, and owns its lifetime. The host keeps the Vulkan allocation and
-submission/synchronization ownership.
+handle lazily, owns its lifetime, and exposes an `OpaqueHandle` view. The host
+keeps the Vulkan allocation and submission/synchronization ownership.
 
-`bindings/python` publishes native objects, DLPack capsules and backend-neutral
+`neurus_bridge_cuda` is an optional Windows/Linux target built when
+`CUDAToolkit` is found, independent of the Core and Vulkan targets. It links
+Core plus the CUDA runtime, matches the Vulkan UUID to a CUDA device through
+`FindCudaBackend`, imports an opaque OS handle with `ImportCudaExternalMemory`
+(duplicating the Linux file descriptor per import, importing the Win32 opaque
+handle on Windows) and owns the `cudaExternalMemory_t`/mapped-buffer lease with
+a destructor that frees on the importing CUDA device. `SynchronizeCudaDevice`
+waits for queued CUDA work. Core stays completely CUDA-free; CPU selection and
+host-pointer imports work without CUDA or Vulkan.
+
+`bindings/python` publishes native objects, DLPack capsules and the stateless
 selection/import calls. It has no Torch C++ dependency and owns no interpreter.
-Neurus owns `Pass`, `TensorSpec` and `PassExecutor`; Bridge owns CPU storage,
-accelerator backend selection, handle export/lifecycle and memory imports.
+`BackendSelection.import_external_memory` requires an explicit `"opaque"` or
+`"host"` kind, rejects mismatches, and exposes `ExternalTensor` in every build;
+`synchronize()` is a no-op for CPU and synchronizes CUDA otherwise. Neurus owns
+`Pass`, `TensorSpec` and `PassExecutor`; Bridge owns CPU storage, backend
+resolution, handle export/lifecycle and memory imports. Bridge exposes no
+executor interface.
 
 ## Dependency ownership
 
 | Component | Owns |
 | --- | --- |
-| NeurusBridge | Native storage, Vulkan/accelerator interop, handle lifecycle, package metadata, supported API contracts |
+| NeurusBridge Core | Native storage, DLPack exports, backend resolution, external-memory views, CPU host-pointer imports |
+| NeurusBridge Cuda (optional) | CUDA UUID matching, opaque external-memory import lease, device synchronization |
+| NeurusBridge Vulkan (optional) | Vulkan interop plan, exported buffer handle lifetime |
 | Neurus-Lib | Submodule revision and selected environment pins |
-| Neurus | Interpreter/device lifecycle, graph, Editor operations, submissions |
+| Neurus | Interpreter/device lifecycle, neural execution, graph, Editor operations, submissions |
 
 The library does not include Neurus headers, inspect a parent `.venv`, or create
 global state. Native builds work with Python disabled. Python builds discover the
@@ -51,13 +89,16 @@ the Vulkan allocations and submissions; Bridge owns the exported native handle
 and its lifetime through `ExternalBuffer`.
 
 Bridge matches the accelerator device by Vulkan UUID, imports each exported
-handle (Win32 handle on Windows, file descriptor on Linux), presents backend
-DLPack tensors and owns the import/transfer API. The
-host remains the sole Vulkan submission authority. The first GPU route uses host
-completion waits between Vulkan and the accelerator. DLPack stream negotiation
-does not replace external semaphores; external timeline waits/signals remain
-future work. GPU resources survive Python leases and completion of all users.
-Failed model execution never enqueues an unfulfillable wait in the Vulkan queue.
+opaque handle (Win32 handle on Windows, file descriptor on Linux), presents
+backend DLPack tensors and owns the import/transfer API. CPU execution uses
+host-visible buffers exposed as `HostPointer` views and wrapped by
+`FromHostPointer` without requiring Vulkan external-memory extensions or CUDA.
+The host remains the sole Vulkan submission authority. The first GPU route uses
+host completion waits between Vulkan and the accelerator. DLPack stream
+negotiation does not replace external semaphores; external timeline waits/signals
+remain future work. GPU resources survive Python leases and completion of all
+users. Failed model execution never enqueues an unfulfillable wait in the Vulkan
+queue.
 
-CPU staging in Neurus remains the fallback. Metal/MPS execution and native
-zero-copy Metal sharing are separate future capabilities.
+Metal/MPS execution and native zero-copy Metal sharing are separate future
+capabilities.

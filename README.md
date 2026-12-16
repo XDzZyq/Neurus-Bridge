@@ -2,19 +2,27 @@
 
 Independent tensor-storage and Vulkan/accelerator interoperability for neural
 rendering. It provides a C++20 CPU buffer library, zero-copy DLPack exports,
-and an optional Vulkan interop library. The optional CUDA Python extension
-(Windows and Linux) selects an accelerator backend for a Vulkan device, exports
-native handles from host-owned Vulkan allocations, imports them as accelerator
-DLPack tensors, and owns the native handle lifetime.
+stateless backend-selection and Vulkan interop-planning services, and optional
+Vulkan external-memory and CUDA import libraries. CPU and CUDA external-memory
+imports share one Python API.
+Bridge owns backend resolution, external-memory handle export and import
+lifetime, and never owns an executor, a Python pass framework or a renderer.
 It has no dependency on the Neurus source tree, LibTorch, or a Python pass
 framework, and does not initialize an interpreter.
 
 **Implemented:** aligned CPU buffers, checked tensor metadata, owned DLPack
-leases (legacy and versioned), backend selection, Vulkan external-memory
-extension/handle planning and export, handle-lifetime management, and CUDA imports on Windows and Linux. A Python extension exposes the same backend-neutral API.
+leases (legacy and versioned), pure backend resolution (`ResolveBackend` and
+Python `select_backend`), Vulkan external-memory extension/handle planning
+(`QueryVulkanInterop`), handle-lifetime management (`ExternalBuffer`), explicit
+`ExternalMemoryKind` views, CPU host-pointer imports, and CUDA opaque-handle
+imports on Windows and Linux through the optional `neurus_bridge_cuda` target.
+A Python extension exposes the same backend-neutral API and supports CPU and
+CUDA selections plus `ExternalTensor` in every build.
 
 **Not implemented in Bridge:** Vulkan image packing, external semaphores, Metal
-imports, render-graph execution, or backward through the bridge. The host must
+imports, render-graph execution, backward through the bridge, or any neural
+executor interface. The former `NeuralExecution` executor API has been removed;
+Bridge is stateless services plus per-allocation handle ownership. The host must
 complete Vulkan writes before importing the accelerator view and complete
 accelerator work before Vulkan reads it. Neurus owns that synchronization and
 image packing.
@@ -28,7 +36,10 @@ ctest --test-dir build/native -C Release --output-on-failure
 cmake --install build/native --config Release --prefix build/install
 ```
 
-The optional Vulkan interop target uses the Vulkan C SDK headers and loader:
+When `CUDAToolkit` is found on Windows or Linux, CMake also builds the optional
+`neurus_bridge_cuda` target (`NeurusBridge::Cuda`); Core remains CUDA-free and
+Vulkan-free. The optional Vulkan interop target uses the Vulkan C SDK headers and
+loader:
 
 ```sh
 cmake -S . -B build/vulkan -DNEURUS_BRIDGE_BUILD_VULKAN=ON
@@ -42,7 +53,8 @@ Consumers can use `add_subdirectory` or the installed package:
 
 ```cmake
 find_package(NeurusBridge CONFIG REQUIRED)
-target_link_libraries(my_target PRIVATE NeurusBridge::Core)          # CPU/DLPack
+target_link_libraries(my_target PRIVATE NeurusBridge::Core)          # CPU/DLPack/services
+target_link_libraries(my_target PRIVATE NeurusBridge::Cuda)          # optional CUDA imports
 target_link_libraries(my_target PRIVATE NeurusBridge::Vulkan)        # optional interop
 ```
 
@@ -82,34 +94,62 @@ tests but does not yet have instrumented coverage reporting.
 ## DLPack connector
 
 ```python
+import numpy as np
 import torch
-from neurus_bridge import NeurusBridge
+from neurus_bridge import NeurusBridge, select_backend
 bridge = NeurusBridge()
 positions = bridge.allocate((8, 8, 3), "float32")
 tensor = torch.from_dlpack(positions)
 tensor.fill_(1)
+
+host = np.zeros((8, 8, 3), dtype=np.float32)
+selection = select_backend("cpu", bytes(16))
+external = selection.import_external_memory(
+    host.ctypes.data, host.nbytes, host.shape, "float32", "host"
+)
 ```
 
 Neurus owns the Python `Pass`, `TensorSpec`, and `PassExecutor` in
 `neurus.render.neural`. Bridge's C++ `TensorSpec` remains low-level storage
-metadata; Bridge owns storage and DLPack interchange. For accelerator sharing,
-`select_backend(preference, device_uuid)` chooses the backend and exposes its
-`import_external_memory(...)` and `synchronize()` operations to Python callers.
+metadata; Bridge owns storage, DLPack interchange, stateless backend resolution
+and external-memory imports. `select_backend(preference, device_uuid)` resolves
+to a `BackendSelection`: CPU preference always selects CPU; automatic selects
+CUDA when available for the UUID and otherwise CPU; forced CUDA returns `None`
+only when no matching CUDA device is available. `import_external_memory(...)`
+takes an explicit `kind`: `"host"` wraps a non-owning host pointer for a CPU
+selection, and `"opaque"` imports an exported OS handle for a CUDA selection.
+A kind/backend mismatch fails explicitly. `synchronize()` is a no-op for CPU and
+synchronizes the CUDA device otherwise. `external_memory_backend` reports
+`"cuda"` when the optional CUDA target is linked and `"cpu"` otherwise.
 Inputs are read-only **by convention**; PyTorch can still mutate their storage.
+
+`ExternalTensor` is exposed in every build. CPU selection and CPU host-pointer
+import work in CUDA-free builds. Its `__dlpack_device__` returns `(1, 0)` for
+CPU and `(2, device)` for CUDA; CPU exports reject `stream != None`, `copy=True`
+and foreign `dl_device`.
 
 ## Ownership and copies
 
-- Each DLPack export has independent metadata and retains the allocation.
+- Each DLPack export has independent metadata and retains the allocation lease.
 - Repeated exports share writable storage. A retained input view is not a snapshot.
 - Capsules are single-consumption objects; request a fresh export each time.
-- `copy=True` exports independent CPU storage. Cross-device exports are rejected.
+- `copy=True` exports independent CPU storage for `TensorBuffer`. External-memory
+  exports cannot copy; cross-device exports are rejected.
 - Exporting buffers to Torch does not copy. A consumer chooses when and where
   to copy model outputs.
+- CPU `ExternalTensor::FromHostPointer` validates a nonzero pointer, a nonzero
+  allocation size no smaller than the contiguous tensor byte size (with overflow
+  checks), and wraps the host pointer without taking ownership. Its deleter
+  releases only the wrapper/lease, never the host memory.
+- CUDA imports own a `cudaExternalMemory_t`/mapped-buffer lease and destroy it
+  on the owning CUDA device. Linux duplicates the opaque file descriptor per
+  import; Windows imports the opaque Win32 handle. Bridge's
+  `neurus::bridge::ExternalBuffer` owns the exported native handle lifetime
+  (opaque Win32 handle on Windows, opaque POSIX file descriptor on Linux); the
+  host keeps the Vulkan allocation alive until all accelerator imports, DLPack
+  consumers and GPU work complete.
 - There is no implicit synchronization against concurrent host or GPU writers.
-  Callers must serialize access. `neurus::bridge::ExternalBuffer` owns the
-  exported native handle lifetime (opaque Win32 handle on Windows, opaque POSIX
-  file descriptor on Linux); the host keeps the Vulkan allocation alive until
-  all accelerator imports, DLPack consumers and GPU work complete.
+  Callers must serialize access.
 
 See [architecture](docs/architecture.md), [roadmap](docs/roadmap.md), and the
 [vendored DLPack provenance](third_party/dlpack/README.md).

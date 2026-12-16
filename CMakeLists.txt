@@ -7,9 +7,12 @@ option(NEURUS_BRIDGE_BUILD_PYTHON "Build the Python extension" OFF)
 option(NEURUS_BRIDGE_BUILD_VULKAN "Build the Vulkan external-memory interop library" OFF)
 option(NEURUS_BRIDGE_BUILD_TESTS "Build standalone native tests" ${PROJECT_IS_TOP_LEVEL})
 
+set(NEURUS_BRIDGE_HAS_CUDA OFF)
+
 add_library(neurus_bridge_core STATIC
 	src/TensorSpec.cpp
 	src/TensorBuffer.cpp
+	src/ExternalTensor.cpp
 	src/NeurusBridge.cpp
 	src/Backend.cpp
 )
@@ -27,6 +30,34 @@ target_include_directories(neurus_bridge_core
 	PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 add_subdirectory(src/platform)
+
+if(WIN32 OR (UNIX AND NOT APPLE))
+	find_package(CUDAToolkit QUIET)
+	if(CUDAToolkit_FOUND)
+		add_library(neurus_bridge_cuda STATIC
+			${NEURUS_BRIDGE_CUDA_PLATFORM_SOURCE}
+		)
+		add_library(NeurusBridge::Cuda ALIAS neurus_bridge_cuda)
+		set_target_properties(neurus_bridge_cuda PROPERTIES
+			EXPORT_NAME Cuda
+			POSITION_INDEPENDENT_CODE ON
+		)
+		target_compile_features(neurus_bridge_cuda PUBLIC cxx_std_20)
+		target_include_directories(neurus_bridge_cuda
+			PUBLIC
+				$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+				$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+		)
+		if(WIN32)
+			target_link_libraries(neurus_bridge_cuda PUBLIC NeurusBridge::Core CUDA::cudart_static)
+		else()
+			target_link_libraries(neurus_bridge_cuda PUBLIC NeurusBridge::Core CUDA::cudart)
+		endif()
+		install(TARGETS neurus_bridge_cuda EXPORT NeurusBridgeTargets
+			ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+		set(NEURUS_BRIDGE_HAS_CUDA ON)
+	endif()
+endif()
 
 if(NEURUS_BRIDGE_BUILD_VULKAN)
 	if(NOT TARGET Vulkan::Vulkan)
@@ -70,20 +101,10 @@ if(NEURUS_BRIDGE_BUILD_PYTHON)
 	pybind11_add_module(_native bindings/python/Module.cpp)
 	target_link_libraries(_native PRIVATE NeurusBridge::Core)
 	target_include_directories(_native PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-	# CUDA is an optional import backend. The standalone core and non-CUDA
-	# builds remain independent of CUDA; Vulkan is a separate optional target.
-	if(WIN32 OR (UNIX AND NOT APPLE))
-		find_package(CUDAToolkit QUIET)
-		if(CUDAToolkit_FOUND)
-			if(WIN32)
-				target_sources(_native PRIVATE src/platform/win/ExternalTensor.cpp)
-				target_link_libraries(_native PRIVATE CUDA::cudart_static)
-			else()
-				target_sources(_native PRIVATE src/platform/linux/ExternalTensor.cpp)
-				target_link_libraries(_native PRIVATE CUDA::cudart)
-			endif()
-			target_compile_definitions(_native PRIVATE NEURUS_BRIDGE_WITH_CUDA=1)
-		endif()
+	# The Python facade composes core selection with the optional CUDA target.
+	if(TARGET neurus_bridge_cuda)
+		target_link_libraries(_native PRIVATE NeurusBridge::Cuda)
+		target_compile_definitions(_native PRIVATE NEURUS_BRIDGE_WITH_CUDA=1)
 	endif()
 	install(TARGETS _native LIBRARY DESTINATION neurus_bridge RUNTIME DESTINATION neurus_bridge)
 endif()

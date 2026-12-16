@@ -2,23 +2,18 @@
 
 from ._native import (
     BackendSelection,
+    ExternalTensor,
     NeurusBridge,
     TensorBuffer,
     external_memory_backend,
     select_backend,
 )
 
-try:
-    from ._native import ExternalTensor
-except ImportError:
-    ExternalTensor = None
-
 __all__ = [
     "BackendSelection",
+    "ExternalTensor",
     "NeurusBridge",
     "TensorBuffer",
     "external_memory_backend",
     "select_backend",
 ]
-if ExternalTensor is not None:
-    __all__ += ["ExternalTensor"]
