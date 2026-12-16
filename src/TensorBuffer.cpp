@@ -1,5 +1,5 @@
 #include "neurus_bridge/TensorBuffer.hpp"
-#include "platform/Allocation.hpp"
+#include "platforms/Allocation.hpp"
 
 #include <cstring>
 #include <utility>

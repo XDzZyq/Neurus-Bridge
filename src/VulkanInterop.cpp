@@ -1,6 +1,6 @@
 #include "neurus_bridge/VulkanInterop.hpp"
 
-#include "platform/VulkanExternalMemory.hpp"
+#include "platforms/VulkanExternalMemory.hpp"
 
 #include <algorithm>
 #include <cstring>

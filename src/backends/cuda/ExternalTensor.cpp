@@ -1,7 +1,7 @@
 #include "neurus_bridge/Cuda.hpp"
 
 #include "CudaProbe.hpp"
-#include "platform/NativeHandle.hpp"
+#include "platforms/NativeHandle.hpp"
 
 #include <cuda_runtime_api.h>
 

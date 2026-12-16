@@ -32,7 +32,7 @@ and returns a CPU tensor with device `(kDLCPU, 0)`. Exporting retains the
 optional lease; the deleter frees only the wrapper/lease and never the host
 memory.
 
-`src/platform` implements OS primitives only, selected by CMake: aligned host
+`src/platforms` implements OS primitives only, selected by CMake: aligned host
 allocation (`Allocation.{hpp,cpp}`), native handle classification, CUDA handle
 preparation and handle closing (`NativeHandle.{hpp,cpp}`), dynamic library
 loading (`DynamicLibrary.{hpp,cpp}`) and Vulkan external-memory handle

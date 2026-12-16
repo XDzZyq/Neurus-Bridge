@@ -1,6 +1,6 @@
 #include "CudaProbe.hpp"
 
-#include "platform/DynamicLibrary.hpp"
+#include "platforms/DynamicLibrary.hpp"
 
 #include <cstring>
 #include <optional>

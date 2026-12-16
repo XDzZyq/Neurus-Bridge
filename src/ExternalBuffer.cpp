@@ -1,7 +1,7 @@
 #include "neurus_bridge/ExternalBuffer.hpp"
 
-#include "platform/NativeHandle.hpp"
-#include "platform/VulkanExternalMemory.hpp"
+#include "platforms/NativeHandle.hpp"
+#include "platforms/VulkanExternalMemory.hpp"
 
 #include <stdexcept>
 #include <utility>

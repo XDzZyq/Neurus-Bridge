@@ -8,6 +8,7 @@ option(NEURUS_BRIDGE_BUILD_VULKAN "Build the Vulkan external-memory interop libr
 option(NEURUS_BRIDGE_BUILD_TESTS "Build standalone native tests" ${PROJECT_IS_TOP_LEVEL})
 
 set(NEURUS_BRIDGE_HAS_CUDA OFF)
+set(NEURUS_BRIDGE_BACKEND_TARGETS "")
 
 add_library(neurus_bridge_core STATIC
 	src/TensorSpec.cpp
@@ -33,36 +34,8 @@ target_include_directories(neurus_bridge_core
 if(CMAKE_DL_LIBS)
 	target_link_libraries(neurus_bridge_core PRIVATE ${CMAKE_DL_LIBS})
 endif()
-add_subdirectory(src/platform)
-
-if(WIN32 OR (UNIX AND NOT APPLE))
-	find_package(CUDAToolkit QUIET)
-	if(CUDAToolkit_FOUND)
-		add_library(neurus_bridge_cuda STATIC
-			src/backends/cuda/ExternalTensor.cpp
-		)
-		add_library(NeurusBridge::Cuda ALIAS neurus_bridge_cuda)
-		set_target_properties(neurus_bridge_cuda PROPERTIES
-			EXPORT_NAME Cuda
-			POSITION_INDEPENDENT_CODE ON
-		)
-		target_compile_features(neurus_bridge_cuda PUBLIC cxx_std_20)
-		target_include_directories(neurus_bridge_cuda
-			PUBLIC
-				$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-				$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
-			PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
-		)
-		if(WIN32)
-			target_link_libraries(neurus_bridge_cuda PUBLIC NeurusBridge::Core CUDA::cudart_static)
-		else()
-			target_link_libraries(neurus_bridge_cuda PUBLIC NeurusBridge::Core CUDA::cudart)
-		endif()
-		install(TARGETS neurus_bridge_cuda EXPORT NeurusBridgeTargets
-			ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
-		set(NEURUS_BRIDGE_HAS_CUDA ON)
-	endif()
-endif()
+add_subdirectory(src/platforms)
+add_subdirectory(src/backends)
 
 if(NEURUS_BRIDGE_BUILD_VULKAN)
 	if(NOT TARGET Vulkan::Vulkan)
@@ -106,9 +79,11 @@ if(NEURUS_BRIDGE_BUILD_PYTHON)
 	pybind11_add_module(_native bindings/python/Module.cpp)
 	target_link_libraries(_native PRIVATE NeurusBridge::Core)
 	target_include_directories(_native PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-	# The Python facade composes core selection with the optional CUDA target.
+	# The Python facade composes Core with every enabled backend target.
+	foreach(backend_target IN LISTS NEURUS_BRIDGE_BACKEND_TARGETS)
+		target_link_libraries(_native PRIVATE ${backend_target})
+	endforeach()
 	if(TARGET neurus_bridge_cuda)
-		target_link_libraries(_native PRIVATE NeurusBridge::Cuda)
 		target_compile_definitions(_native PRIVATE NEURUS_BRIDGE_WITH_CUDA=1)
 	endif()
 	install(TARGETS _native LIBRARY DESTINATION neurus_bridge RUNTIME DESTINATION neurus_bridge)

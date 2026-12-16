@@ -1,4 +1,4 @@
-#include "platform/DynamicLibrary.hpp"
+#include "platforms/DynamicLibrary.hpp"
 
 #include <dlfcn.h>
 

@@ -21,7 +21,7 @@ through the platform dynamic-library primitive without linking the CUDA runtime
 into Core. A Python extension exposes the same backend-neutral API and supports
 CPU and CUDA selections plus `ExternalTensor` in every build.
 
-OS platforms and execution backends are orthogonal: `src/platform` provides
+OS platforms and execution backends are orthogonal: `src/platforms` provides
 only OS primitives (aligned allocation, native handle preparation/closing,
 dynamic library loading, Vulkan handle translation), while generic backend code
 lives in Core and `src/backends/cuda` with no OS preprocessor branches and no

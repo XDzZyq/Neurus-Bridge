@@ -1,6 +1,6 @@
-#include "platform/DynamicLibrary.hpp"
+#include "platforms/DynamicLibrary.hpp"
 
-#include <dlfcn.h>
+#include <Windows.h>
 
 #include <utility>
 
@@ -15,7 +15,7 @@ DynamicLibrary::DynamicLibrary(void* handle)
 DynamicLibrary::~DynamicLibrary()
 {
 	if (m_handle)
-		dlclose(m_handle);
+		FreeLibrary(static_cast<HMODULE>(m_handle));
 }
 
 DynamicLibrary::DynamicLibrary(DynamicLibrary&& other) noexcept
@@ -28,7 +28,7 @@ DynamicLibrary& DynamicLibrary::operator=(DynamicLibrary&& other) noexcept
 	if (this != &other)
 	{
 		if (m_handle)
-			dlclose(m_handle);
+			FreeLibrary(static_cast<HMODULE>(m_handle));
 		m_handle = std::exchange(other.m_handle, nullptr);
 	}
 	return *this;
@@ -38,14 +38,14 @@ DynamicLibrary DynamicLibrary::Open(const char* name)
 {
 	if (!name)
 		return DynamicLibrary(nullptr);
-	return DynamicLibrary(dlopen(name, RTLD_LAZY | RTLD_LOCAL));
+	return DynamicLibrary(LoadLibraryA(name));
 }
 
 void* DynamicLibrary::Symbol(const char* name) const
 {
 	if (!m_handle || !name)
 		return nullptr;
-	return dlsym(m_handle, name);
+	return reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(m_handle), name));
 }
 
 DynamicLibrary::operator bool() const noexcept
@@ -55,7 +55,7 @@ DynamicLibrary::operator bool() const noexcept
 
 const char* CudaDriverLibraryName() noexcept
 {
-	return "libcuda.so.1";
+	return "nvcuda.dll";
 }
 
 }  // namespace neurus::bridge::platform
