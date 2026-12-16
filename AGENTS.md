@@ -21,6 +21,10 @@ bindings. Read README.md and docs/architecture.md before extending its APIs.
   not add Vulkan-HPP to Core or require Vulkan for CPU-only builds.
 - Preserve explicit ownership through exports and asynchronous consumers.
 - Unsupported paths must fail explicitly; do not advertise unimplemented GPU support.
+- Use upper-case acronyms in all identifiers and file names (`CUDA`, `CPU`,
+  `GPU`, `UUID`, `API`, `CLI`, `IPC`), including fields, locals and tests.
+  Keep external SDK/API spellings verbatim (for example Vulkan-HPP
+  `eDiscreteGpu` and CUDA driver symbol names such as `cuDeviceGetUuid`).
 - Native code follows tabs, Allman braces, C++20 and RAII. Python follows PEP 8.
 - Build and run relevant native and Python tests before proposing a commit.
 - Only commit or push when the user has authorized it.

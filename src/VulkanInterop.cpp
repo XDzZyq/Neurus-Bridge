@@ -42,7 +42,7 @@ VulkanInteropPlan QueryVulkanInterop(VkPhysicalDevice physicalDevice)
 	      VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT))
 		return plan;
 
-	plan.backend = Backend::Cuda;
+	plan.backend = Backend::CUDA;
 	plan.externalMemory = true;
 	plan.deviceExtensions.emplace_back(platformSupport.extensionName);
 	plan.externalHandleType = platformSupport.handleType;

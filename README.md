@@ -47,7 +47,7 @@ cmake --install build/native --config Release --prefix build/install
 ```
 
 When `CUDAToolkit` is found on Windows or Linux, CMake also builds the optional
-`neurus_bridge_cuda` target (`NeurusBridge::Cuda`); Core remains CUDA-free and
+`neurus_bridge_cuda` target (`NeurusBridge::CUDA`); Core remains CUDA-free and
 Vulkan-free. The optional Vulkan interop target uses the Vulkan C SDK headers and
 loader:
 
@@ -64,7 +64,7 @@ Consumers can use `add_subdirectory` or the installed package:
 ```cmake
 find_package(NeurusBridge CONFIG REQUIRED)
 target_link_libraries(my_target PRIVATE NeurusBridge::Core)          # CPU/DLPack/services
-target_link_libraries(my_target PRIVATE NeurusBridge::Cuda)          # optional CUDA imports
+target_link_libraries(my_target PRIVATE NeurusBridge::CUDA)          # optional CUDA imports
 target_link_libraries(my_target PRIVATE NeurusBridge::Vulkan)        # optional interop
 ```
 

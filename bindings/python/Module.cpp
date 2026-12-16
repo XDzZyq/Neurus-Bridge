@@ -3,7 +3,7 @@
 #include "neurus_bridge/ExternalTensor.hpp"
 #include "neurus_bridge/NeurusBridge.hpp"
 #ifdef NEURUS_BRIDGE_WITH_CUDA
-#include "neurus_bridge/Cuda.hpp"
+#include "neurus_bridge/CUDA.hpp"
 #endif
 
 #include <pybind11/pybind11.h>
@@ -23,15 +23,15 @@ using namespace neurus::bridge;
 
 namespace {
 
-constexpr int kDLPackCpuDeviceType = static_cast<int>(kDLCPU);
-constexpr int kDLPackCudaDeviceType = static_cast<int>(kDLCUDA);
+constexpr int kDLPackCPUDeviceType = static_cast<int>(kDLCPU);
+constexpr int kDLPackCUDADeviceType = static_cast<int>(kDLCUDA);
 
-DeviceUuid ParseDeviceUuid(const py::bytes& uuid)
+DeviceUUID ParseDeviceUUID(const py::bytes& uuid)
 {
 	const std::string bytes = uuid;
 	if (bytes.size() != 16)
 		throw py::value_error("Vulkan device UUID must have 16 bytes");
-	DeviceUuid value{};
+	DeviceUUID value{};
 	std::memcpy(value.data(), bytes.data(), value.size());
 	return value;
 }
@@ -113,12 +113,12 @@ py::capsule exportTensor(const TensorBuffer& buffer, py::object stream, py::obje
 std::pair<int, int> ExternalTensorDevice(const ExternalTensor& tensor)
 {
 	if (tensor.Backend() == "cpu")
-		return {kDLPackCpuDeviceType, 0};
+		return {kDLPackCPUDeviceType, 0};
 	if (tensor.Backend() == "cuda")
 	{
 		if (tensor.Device() < 0)
 			throw std::runtime_error("CUDA external tensor has an invalid device index");
-		return {kDLPackCudaDeviceType, tensor.Device()};
+		return {kDLPackCUDADeviceType, tensor.Device()};
 	}
 	throw std::runtime_error("Unsupported external tensor backend: " + tensor.Backend());
 }
@@ -127,7 +127,7 @@ py::capsule exportExternalTensor(const ExternalTensor& tensor, py::object stream
 	py::object maxVersion, py::object device, py::object copy)
 {
 	const auto [deviceType, deviceIndex] = ExternalTensorDevice(tensor);
-	if (deviceType == kDLPackCpuDeviceType)
+	if (deviceType == kDLPackCPUDeviceType)
 	{
 		if (!stream.is_none())
 			throw py::buffer_error("CPU DLPack export requires stream=None");
@@ -159,12 +159,12 @@ py::capsule exportExternalTensor(const ExternalTensor& tensor, py::object stream
 }
 
 std::optional<BackendSelection> ResolveSelection(BackendPreference preference,
-	const DeviceUuid& deviceUuid)
+	const DeviceUUID& deviceUUID)
 {
 #ifdef NEURUS_BRIDGE_WITH_CUDA
-	return SelectBackend(preference, deviceUuid);
+	return SelectBackend(preference, deviceUUID);
 #else
-	return ResolveBackend(preference, deviceUuid, std::nullopt);
+	return ResolveBackend(preference, deviceUUID, std::nullopt);
 #endif
 }
 
@@ -173,19 +173,19 @@ ExternalTensor ImportSelectionExternalMemory(const BackendSelection& selection,
 {
 	switch (selection.backend)
 	{
-	case Backend::Cpu:
+	case Backend::CPU:
 		if (kind != ExternalMemoryKind::HostPointer)
 			throw py::value_error("CPU external-memory import requires kind='host'");
 		if (selection.deviceIndex != 0)
 			throw std::runtime_error("CPU backend selection has an invalid device index");
 		return ExternalTensor::FromHostPointer(handle, allocationSize, std::move(spec));
-	case Backend::Cuda:
+	case Backend::CUDA:
 		if (kind != ExternalMemoryKind::OpaqueHandle)
 			throw py::value_error("CUDA external-memory import requires kind='opaque'");
 		if (selection.deviceIndex < 0)
 			throw std::runtime_error("CUDA backend selection has an invalid device index");
 #ifdef NEURUS_BRIDGE_WITH_CUDA
-		return ImportCudaExternalMemory(handle, allocationSize, std::move(spec),
+		return ImportCUDAExternalMemory(handle, allocationSize, std::move(spec),
 			selection.deviceIndex);
 #else
 		throw std::runtime_error("CUDA backend is not available in this build");
@@ -198,13 +198,13 @@ void SynchronizeSelection(const BackendSelection& selection)
 {
 	switch (selection.backend)
 	{
-	case Backend::Cpu:
+	case Backend::CPU:
 		return;
-	case Backend::Cuda:
+	case Backend::CUDA:
 		if (selection.deviceIndex < 0)
 			throw std::runtime_error("CUDA backend selection has an invalid device index");
 #ifdef NEURUS_BRIDGE_WITH_CUDA
-		SynchronizeCudaDevice(selection.deviceIndex);
+		SynchronizeCUDADevice(selection.deviceIndex);
 		return;
 #else
 		throw std::runtime_error("CUDA backend is not available in this build");
@@ -283,8 +283,8 @@ PYBIND11_MODULE(_native, module)
 	module.def("select_backend", [](const std::string& preference, py::bytes uuid) -> py::object
 	{
 		const auto parsed = ParseBackendPreference(preference);
-		const auto deviceUuid = ParseDeviceUuid(uuid);
-		const auto resolved = ResolveSelection(parsed, deviceUuid);
+		const auto deviceUUID = ParseDeviceUUID(uuid);
+		const auto resolved = ResolveSelection(parsed, deviceUUID);
 		if (!resolved)
 			return py::none();
 		return py::cast(*resolved);

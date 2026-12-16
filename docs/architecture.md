@@ -6,14 +6,14 @@ deleter is called. The deleter never calls Python. Exported shape/stride arrays
 are owned by each export. Consumers must follow DLPack's exactly-once deletion
 and capsule-renaming contracts.
 
-`Backend.hpp` defines `DeviceUuid`, `Backend`, `BackendPreference` and
+`Backend.hpp` defines `DeviceUUID`, `Backend`, `BackendPreference` and
 `BackendSelection` (`deviceIndex = 0` for CPU). `ResolveBackend` is a pure
 selection service: CPU preference resolves to CPU, Automatic resolves to the
-supplied CUDA selection when present and CPU otherwise, and forced Cuda resolves
+supplied CUDA selection when present and CPU otherwise, and forced CUDA resolves
 to the supplied CUDA selection or `std::nullopt`. `SelectBackend(preference,
-deviceUuid)` is the stateless service that probes the CUDA driver for a
+deviceUUID)` is the stateless service that probes the CUDA driver for a
 matching device UUID through the platform dynamic-library primitive and resolves
-the result through `ResolveBackend`; the generic probe in `src/backends/cuda/CudaProbe.cpp`
+the result through `ResolveBackend`; the generic probe in `src/backends/cuda/CUDAProbe.cpp`
 dynamically loads the driver (no CUDA runtime link in Core, so it cannot shadow
 PyTorch's bundled runtime). Python `select_backend` and C++ callers share this
 service.
@@ -34,7 +34,7 @@ memory. CPU is the always-built backend in `src/backends/cpu`: its
 `FindDeviceIndex` returns the single CPU device index `0`, its
 `ImportExternalMemory` implements host-pointer wrapping, and `Synchronize` is a
 no-op. Every backend exposes the same internal probe shape; CUDA's generic
-probe lives in `src/backends/cuda/CudaProbe.{hpp,cpp}`.
+probe lives in `src/backends/cuda/CUDAProbe.{hpp,cpp}`.
 
 `src/platforms` implements OS primitives only, selected by CMake: aligned host
 allocation (`Allocation.{hpp,cpp}`), native handle classification, CUDA handle
@@ -63,12 +63,12 @@ The host keeps the Vulkan allocation and submission/synchronization ownership.
 `CUDAToolkit` is found, independent of the Core and Vulkan targets. It links
 Core plus the CUDA runtime and contains the single generic CUDA backend
 implementation in `src/backends/cuda/ExternalTensor.cpp`, which has no OS
-branches. `FindCudaBackend` uses the same generic driver probe as
-`SelectBackend`, and `ImportCudaExternalMemory` asks
+branches. `FindCUDABackend` uses the same generic driver probe as
+`SelectBackend`, and `ImportCUDAExternalMemory` asks
 `platform::NativeHandle` to prepare and classify the import handle (duplicating
 the Linux file descriptor per import, passing the borrowed Win32 opaque handle
 on Windows). The import owns the `cudaExternalMemory_t`/mapped-buffer lease with
-a destructor that frees on the importing CUDA device. `SynchronizeCudaDevice`
+a destructor that frees on the importing CUDA device. `SynchronizeCUDADevice`
 waits for queued CUDA work. Core stays completely CUDA-free; CPU selection and
 host-pointer imports work without CUDA or Vulkan. Execution backends and OS
 platforms are orthogonal: there are no per-OS backend files.
@@ -87,7 +87,7 @@ executor interface.
 | Component | Owns |
 | --- | --- |
 | NeurusBridge Core | Native storage, DLPack exports, backend resolution, generic CUDA driver probe, external-memory views, CPU host-pointer imports |
-| NeurusBridge Cuda (optional) | Generic CUDA UUID matching, opaque external-memory import lease, device synchronization |
+| NeurusBridge CUDA (optional) | Generic CUDA UUID matching, opaque external-memory import lease, device synchronization |
 | NeurusBridge Vulkan (optional) | Generic Vulkan interop plan, exported buffer handle lifetime |
 | Neurus-Lib | Submodule revision and selected environment pins |
 | Neurus | Interpreter/device lifecycle, neural execution, graph, Editor operations, submissions |

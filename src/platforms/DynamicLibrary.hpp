@@ -27,6 +27,6 @@ private:
 
 /// Name of the CUDA driver shared library for this platform, or nullptr when
 /// the platform has no CUDA driver.
-const char* CudaDriverLibraryName() noexcept;
+const char* CUDADriverLibraryName() noexcept;
 
 }  // namespace neurus::bridge::platform

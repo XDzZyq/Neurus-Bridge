@@ -63,54 +63,54 @@ void checkLifetime()
 void checkBackendNames()
 {
 	require(ParseBackendPreference("auto") == BackendPreference::Automatic, "auto preference");
-	require(ParseBackendPreference("cpu") == BackendPreference::Cpu, "cpu preference");
-	require(ParseBackendPreference("cuda") == BackendPreference::Cuda, "cuda preference");
+	require(ParseBackendPreference("cpu") == BackendPreference::CPU, "cpu preference");
+	require(ParseBackendPreference("cuda") == BackendPreference::CUDA, "cuda preference");
 	require(BackendPreferenceName(BackendPreference::Automatic) == "auto", "auto name");
-	require(BackendPreferenceName(BackendPreference::Cpu) == "cpu", "cpu name");
-	require(BackendPreferenceName(BackendPreference::Cuda) == "cuda", "cuda name");
-	require(ParseBackend("cpu") == Backend::Cpu, "cpu backend");
-	require(ParseBackend("cuda") == Backend::Cuda, "cuda backend");
-	require(BackendName(Backend::Cpu) == "cpu", "cpu backend name");
-	require(BackendName(Backend::Cuda) == "cuda", "cuda backend name");
+	require(BackendPreferenceName(BackendPreference::CPU) == "cpu", "cpu name");
+	require(BackendPreferenceName(BackendPreference::CUDA) == "cuda", "cuda name");
+	require(ParseBackend("cpu") == Backend::CPU, "cpu backend");
+	require(ParseBackend("cuda") == Backend::CUDA, "cuda backend");
+	require(BackendName(Backend::CPU) == "cpu", "cpu backend name");
+	require(BackendName(Backend::CUDA) == "cuda", "cuda backend name");
 	rejects<std::invalid_argument>([] { ParseBackendPreference("unknown"); });
 	rejects<std::invalid_argument>([] { ParseBackend("unknown"); });
 }
 
 void checkBackendResolution()
 {
-	DeviceUuid uuid{};
+	DeviceUUID uuid{};
 	for (std::uint8_t i = 0; i < uuid.size(); ++i)
 		uuid[i] = static_cast<std::uint8_t>(i + 1);
-	const BackendSelection cuda{Backend::Cuda, 2, uuid};
+	const BackendSelection cuda{Backend::CUDA, 2, uuid};
 
-	const auto cpu = ResolveBackend(BackendPreference::Cpu, uuid, cuda);
-	require(cpu && cpu->backend == Backend::Cpu && cpu->deviceIndex == 0 &&
-		cpu->deviceUuid == uuid, "CPU preference must select CPU even with CUDA available");
-	const auto automaticCuda = ResolveBackend(BackendPreference::Automatic, uuid, cuda);
-	require(automaticCuda && automaticCuda->backend == Backend::Cuda &&
-		automaticCuda->deviceIndex == 2 && automaticCuda->deviceUuid == uuid,
+	const auto cpu = ResolveBackend(BackendPreference::CPU, uuid, cuda);
+	require(cpu && cpu->backend == Backend::CPU && cpu->deviceIndex == 0 &&
+		cpu->deviceUUID == uuid, "CPU preference must select CPU even with CUDA available");
+	const auto automaticCUDA = ResolveBackend(BackendPreference::Automatic, uuid, cuda);
+	require(automaticCUDA && automaticCUDA->backend == Backend::CUDA &&
+		automaticCUDA->deviceIndex == 2 && automaticCUDA->deviceUUID == uuid,
 		"Automatic preference must select available CUDA");
-	const auto automaticCpu = ResolveBackend(BackendPreference::Automatic, uuid, std::nullopt);
-	require(automaticCpu && automaticCpu->backend == Backend::Cpu &&
-		automaticCpu->deviceIndex == 0 && automaticCpu->deviceUuid == uuid,
+	const auto automaticCPU = ResolveBackend(BackendPreference::Automatic, uuid, std::nullopt);
+	require(automaticCPU && automaticCPU->backend == Backend::CPU &&
+		automaticCPU->deviceIndex == 0 && automaticCPU->deviceUUID == uuid,
 		"Automatic preference must fall back to CPU");
-	const auto forcedCuda = ResolveBackend(BackendPreference::Cuda, uuid, cuda);
-	require(forcedCuda && forcedCuda->backend == Backend::Cuda &&
-		forcedCuda->deviceIndex == 2 && forcedCuda->deviceUuid == uuid,
-		"Cuda preference must select available CUDA");
-	require(!ResolveBackend(BackendPreference::Cuda, uuid, std::nullopt),
-		"Cuda preference must be unavailable without a matching CUDA device");
+	const auto forcedCUDA = ResolveBackend(BackendPreference::CUDA, uuid, cuda);
+	require(forcedCUDA && forcedCUDA->backend == Backend::CUDA &&
+		forcedCUDA->deviceIndex == 2 && forcedCUDA->deviceUUID == uuid,
+		"CUDA preference must select available CUDA");
+	require(!ResolveBackend(BackendPreference::CUDA, uuid, std::nullopt),
+		"CUDA preference must be unavailable without a matching CUDA device");
 
-	const DeviceUuid absent{};
-	const auto selectedCpu = SelectBackend(BackendPreference::Cpu, absent);
-	require(selectedCpu && selectedCpu->backend == Backend::Cpu &&
-		selectedCpu->deviceIndex == 0 && selectedCpu->deviceUuid == absent,
+	const DeviceUUID absent{};
+	const auto selectedCPU = SelectBackend(BackendPreference::CPU, absent);
+	require(selectedCPU && selectedCPU->backend == Backend::CPU &&
+		selectedCPU->deviceIndex == 0 && selectedCPU->deviceUUID == absent,
 		"SelectBackend CPU preference must work without CUDA");
 	const auto selectedAutomatic = SelectBackend(BackendPreference::Automatic, absent);
-	require(selectedAutomatic && selectedAutomatic->backend == Backend::Cpu,
+	require(selectedAutomatic && selectedAutomatic->backend == Backend::CPU,
 		"SelectBackend Automatic must fall back to CPU for an absent device UUID");
-	require(!SelectBackend(BackendPreference::Cuda, absent),
-		"SelectBackend Cuda must be unavailable for an absent device UUID");
+	require(!SelectBackend(BackendPreference::CUDA, absent),
+		"SelectBackend CUDA must be unavailable for an absent device UUID");
 }
 
 void checkExternalMemoryView()
@@ -125,7 +125,7 @@ void checkExternalMemoryView()
 		"External memory view field layout");
 }
 
-void checkExternalTensorCpu()
+void checkExternalTensorCPU()
 {
 	std::array<float, 6> host{};
 	auto tensor = ExternalTensor::FromHostPointer(
@@ -258,7 +258,7 @@ int main()
 		checkBackendNames();
 		checkBackendResolution();
 		checkExternalMemoryView();
-		checkExternalTensorCpu();
+		checkExternalTensorCPU();
 		checkExternalTensorLease();
 		checkExternalTensorValidation();
 		checkMetadata();

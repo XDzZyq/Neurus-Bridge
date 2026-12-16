@@ -53,7 +53,7 @@ DynamicLibrary::operator bool() const noexcept
 	return m_handle != nullptr;
 }
 
-const char* CudaDriverLibraryName() noexcept
+const char* CUDADriverLibraryName() noexcept
 {
 	return "libcuda.so.1";
 }

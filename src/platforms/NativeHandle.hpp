@@ -13,7 +13,7 @@ enum class NativeHandleKind
 
 NativeHandleKind CurrentNativeHandleKind() noexcept;
 
-struct PreparedCudaHandle
+struct PreparedCUDAHandle
 {
 	std::uint64_t value = 0;
 	bool owned = false;
@@ -21,7 +21,7 @@ struct PreparedCudaHandle
 
 /// Prepare a host native handle for CUDA import. POSIX duplicates the fd
 /// (CUDA consumes it); Win32 returns the original borrowed handle.
-PreparedCudaHandle PrepareCudaImportHandle(std::uint64_t nativeHandle);
+PreparedCUDAHandle PrepareCUDAImportHandle(std::uint64_t nativeHandle);
 
 /// Close a prepared handle after a failed import when the platform owned it.
 void ClosePreparedImportHandle(std::uint64_t preparedHandle) noexcept;

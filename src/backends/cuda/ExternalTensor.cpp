@@ -1,6 +1,6 @@
-#include "neurus_bridge/Cuda.hpp"
+#include "neurus_bridge/CUDA.hpp"
 
-#include "backends/cuda/CudaProbe.hpp"
+#include "backends/cuda/CUDAProbe.hpp"
 #include "platforms/NativeHandle.hpp"
 
 #include <cuda_runtime_api.h>
@@ -17,7 +17,7 @@ namespace neurus::bridge
 namespace
 {
 
-void CheckCuda(cudaError_t result, const char* operation)
+void CheckCUDA(cudaError_t result, const char* operation)
 {
 	if (result != cudaSuccess)
 	{
@@ -26,14 +26,14 @@ void CheckCuda(cudaError_t result, const char* operation)
 	}
 }
 
-struct CudaImportLease
+struct CUDAImportLease
 {
-	CudaImportLease(int deviceId, cudaExternalMemory_t externalMemory, void* mappedData)
+	CUDAImportLease(int deviceId, cudaExternalMemory_t externalMemory, void* mappedData)
 		: device(deviceId), external(externalMemory), data(mappedData)
 	{
 	}
 
-	~CudaImportLease()
+	~CUDAImportLease()
 	{
 		cudaSetDevice(device);
 		if (data)
@@ -42,8 +42,8 @@ struct CudaImportLease
 			cudaDestroyExternalMemory(external);
 	}
 
-	CudaImportLease(const CudaImportLease&) = delete;
-	CudaImportLease& operator=(const CudaImportLease&) = delete;
+	CUDAImportLease(const CUDAImportLease&) = delete;
+	CUDAImportLease& operator=(const CUDAImportLease&) = delete;
 
 	int device;
 	cudaExternalMemory_t external;
@@ -52,7 +52,7 @@ struct CudaImportLease
 
 }  // namespace
 
-ExternalTensor ImportCudaExternalMemory(std::uintptr_t handle, std::size_t allocationSize,
+ExternalTensor ImportCUDAExternalMemory(std::uintptr_t handle, std::size_t allocationSize,
 	TensorSpec spec, int device)
 {
 	if (!handle || !allocationSize || device < 0)
@@ -60,9 +60,9 @@ ExternalTensor ImportCudaExternalMemory(std::uintptr_t handle, std::size_t alloc
 	const std::size_t required = spec.ByteSize();
 	if (!required || required > allocationSize)
 		throw std::invalid_argument("Invalid CUDA external-memory tensor");
-	CheckCuda(cudaSetDevice(device), "cudaSetDevice");
-	const platform::PreparedCudaHandle prepared =
-		platform::PrepareCudaImportHandle(static_cast<std::uint64_t>(handle));
+	CheckCUDA(cudaSetDevice(device), "cudaSetDevice");
+	const platform::PreparedCUDAHandle prepared =
+		platform::PrepareCUDAImportHandle(static_cast<std::uint64_t>(handle));
 	cudaExternalMemoryHandleDesc import{};
 	switch (platform::CurrentNativeHandleKind())
 	{
@@ -81,7 +81,7 @@ ExternalTensor ImportCudaExternalMemory(std::uintptr_t handle, std::size_t alloc
 	cudaExternalMemory_t external = nullptr;
 	try
 	{
-		CheckCuda(cudaImportExternalMemory(&external, &import), "cudaImportExternalMemory");
+		CheckCUDA(cudaImportExternalMemory(&external, &import), "cudaImportExternalMemory");
 	}
 	catch (...)
 	{
@@ -95,7 +95,7 @@ ExternalTensor ImportCudaExternalMemory(std::uintptr_t handle, std::size_t alloc
 	mapping.size = allocationSize;
 	try
 	{
-		CheckCuda(cudaExternalMemoryGetMappedBuffer(&data, external, &mapping),
+		CheckCUDA(cudaExternalMemoryGetMappedBuffer(&data, external, &mapping),
 		          "cudaExternalMemoryGetMappedBuffer");
 	}
 	catch (...)
@@ -103,24 +103,24 @@ ExternalTensor ImportCudaExternalMemory(std::uintptr_t handle, std::size_t alloc
 		cudaDestroyExternalMemory(external);
 		throw;
 	}
-	auto lease = std::make_shared<CudaImportLease>(device, external, data);
+	auto lease = std::make_shared<CUDAImportLease>(device, external, data);
 	return ExternalTensor(data, kDLCUDA, device, std::move(spec), "cuda", std::move(lease));
 }
 
-std::optional<BackendSelection> FindCudaBackend(const DeviceUuid& deviceUuid)
+std::optional<BackendSelection> FindCUDABackend(const DeviceUUID& deviceUUID)
 {
-	const auto deviceIndex = backends::cuda::FindDeviceIndex(deviceUuid);
+	const auto deviceIndex = backends::cuda::FindDeviceIndex(deviceUUID);
 	if (!deviceIndex)
 		return std::nullopt;
-	return BackendSelection{Backend::Cuda, *deviceIndex, deviceUuid};
+	return BackendSelection{Backend::CUDA, *deviceIndex, deviceUUID};
 }
 
-void SynchronizeCudaDevice(int device)
+void SynchronizeCUDADevice(int device)
 {
 	if (device < 0)
 		throw std::invalid_argument("CUDA device index must be nonnegative");
-	CheckCuda(cudaSetDevice(device), "cudaSetDevice");
-	CheckCuda(cudaDeviceSynchronize(), "cudaDeviceSynchronize");
+	CheckCUDA(cudaSetDevice(device), "cudaSetDevice");
+	CheckCUDA(cudaDeviceSynchronize(), "cudaDeviceSynchronize");
 }
 
 }  // namespace neurus::bridge

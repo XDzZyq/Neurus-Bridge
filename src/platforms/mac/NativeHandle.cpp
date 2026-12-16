@@ -10,7 +10,7 @@ NativeHandleKind CurrentNativeHandleKind() noexcept
 	return NativeHandleKind::PosixFd;
 }
 
-PreparedCudaHandle PrepareCudaImportHandle(std::uint64_t)
+PreparedCUDAHandle PrepareCUDAImportHandle(std::uint64_t)
 {
 	throw std::runtime_error("CUDA external-memory import is unavailable on this platform");
 }

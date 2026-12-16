@@ -12,7 +12,7 @@ NativeHandleKind CurrentNativeHandleKind() noexcept
 	return NativeHandleKind::Win32Handle;
 }
 
-PreparedCudaHandle PrepareCudaImportHandle(std::uint64_t nativeHandle)
+PreparedCUDAHandle PrepareCUDAImportHandle(std::uint64_t nativeHandle)
 {
 	if (!nativeHandle)
 		throw std::invalid_argument("Invalid CUDA external-memory handle");

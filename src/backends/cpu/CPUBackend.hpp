@@ -11,11 +11,11 @@
 namespace neurus::bridge::backends::cpu
 {
 
-inline constexpr Backend kBackend = Backend::Cpu;
+inline constexpr Backend kBackend = Backend::CPU;
 inline constexpr int kDeviceIndex = 0;
 
 /// CPU presents one synthetic device; the Vulkan UUID is irrelevant.
-inline std::optional<int> FindDeviceIndex(const DeviceUuid&) noexcept
+inline std::optional<int> FindDeviceIndex(const DeviceUUID&) noexcept
 {
 	return kDeviceIndex;
 }

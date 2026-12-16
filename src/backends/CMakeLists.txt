@@ -9,9 +9,9 @@ if(WIN32 OR (UNIX AND NOT APPLE))
 		add_library(neurus_bridge_cuda STATIC
 			cuda/ExternalTensor.cpp
 		)
-		add_library(NeurusBridge::Cuda ALIAS neurus_bridge_cuda)
+		add_library(NeurusBridge::CUDA ALIAS neurus_bridge_cuda)
 		set_target_properties(neurus_bridge_cuda PROPERTIES
-			EXPORT_NAME Cuda
+			EXPORT_NAME CUDA
 			POSITION_INDEPENDENT_CODE ON
 		)
 		target_compile_features(neurus_bridge_cuda PUBLIC cxx_std_20)

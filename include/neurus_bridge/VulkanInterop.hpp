@@ -15,7 +15,7 @@ namespace neurus::bridge
 /// device creation and uses the handle type when allocating exported memory.
 struct VulkanInteropPlan
 {
-	Backend backend = Backend::Cpu;
+	Backend backend = Backend::CPU;
 	bool externalMemory = false;
 	std::vector<std::string> deviceExtensions;
 	VkExternalMemoryHandleTypeFlagBits externalHandleType = {};

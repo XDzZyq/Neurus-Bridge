@@ -9,9 +9,9 @@
 namespace neurus::bridge
 {
 
-std::optional<BackendSelection> FindCudaBackend(const DeviceUuid& deviceUuid);
-ExternalTensor ImportCudaExternalMemory(std::uintptr_t handle, std::size_t allocationSize,
+std::optional<BackendSelection> FindCUDABackend(const DeviceUUID& deviceUUID);
+ExternalTensor ImportCUDAExternalMemory(std::uintptr_t handle, std::size_t allocationSize,
 	TensorSpec spec, int device);
-void SynchronizeCudaDevice(int device);
+void SynchronizeCUDADevice(int device);
 
 }  // namespace neurus::bridge

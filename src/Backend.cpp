@@ -1,7 +1,7 @@
 #include "neurus_bridge/Backend.hpp"
 
-#include "backends/cpu/CpuBackend.hpp"
-#include "backends/cuda/CudaProbe.hpp"
+#include "backends/cpu/CPUBackend.hpp"
+#include "backends/cuda/CUDAProbe.hpp"
 
 #include <stdexcept>
 #include <string>
@@ -14,9 +14,9 @@ BackendPreference ParseBackendPreference(std::string_view value)
 	if (value == "auto" || value.empty())
 		return BackendPreference::Automatic;
 	if (value == "cpu")
-		return BackendPreference::Cpu;
+		return BackendPreference::CPU;
 	if (value == "cuda")
-		return BackendPreference::Cuda;
+		return BackendPreference::CUDA;
 	throw std::invalid_argument("Unknown neural backend preference: " + std::string(value));
 }
 
@@ -25,8 +25,8 @@ std::string_view BackendPreferenceName(BackendPreference preference)
 	switch (preference)
 	{
 	case BackendPreference::Automatic: return "auto";
-	case BackendPreference::Cpu: return "cpu";
-	case BackendPreference::Cuda: return "cuda";
+	case BackendPreference::CPU: return "cpu";
+	case BackendPreference::CUDA: return "cuda";
 	}
 	throw std::invalid_argument("Unknown neural backend preference");
 }
@@ -34,9 +34,9 @@ std::string_view BackendPreferenceName(BackendPreference preference)
 Backend ParseBackend(std::string_view value)
 {
 	if (value == "cpu")
-		return Backend::Cpu;
+		return Backend::CPU;
 	if (value == "cuda")
-		return Backend::Cuda;
+		return Backend::CUDA;
 	throw std::invalid_argument("Unknown neural backend: " + std::string(value));
 }
 
@@ -44,46 +44,46 @@ std::string_view BackendName(Backend backend)
 {
 	switch (backend)
 	{
-	case Backend::Cpu: return "cpu";
-	case Backend::Cuda: return "cuda";
+	case Backend::CPU: return "cpu";
+	case Backend::CUDA: return "cuda";
 	}
 	throw std::invalid_argument("Unknown neural backend");
 }
 
 std::optional<BackendSelection> ResolveBackend(BackendPreference preference,
-	const DeviceUuid& deviceUuid,
+	const DeviceUUID& deviceUUID,
 	const std::optional<BackendSelection>& cudaSelection)
 {
 	switch (preference)
 	{
-	case BackendPreference::Cpu:
+	case BackendPreference::CPU:
 		return BackendSelection{backends::cpu::kBackend,
-			backends::cpu::FindDeviceIndex(deviceUuid).value_or(backends::cpu::kDeviceIndex),
-			deviceUuid};
+			backends::cpu::FindDeviceIndex(deviceUUID).value_or(backends::cpu::kDeviceIndex),
+			deviceUUID};
 	case BackendPreference::Automatic:
 		if (cudaSelection)
 			return cudaSelection;
 		return BackendSelection{backends::cpu::kBackend,
-			backends::cpu::FindDeviceIndex(deviceUuid).value_or(backends::cpu::kDeviceIndex),
-			deviceUuid};
-	case BackendPreference::Cuda:
+			backends::cpu::FindDeviceIndex(deviceUUID).value_or(backends::cpu::kDeviceIndex),
+			deviceUUID};
+	case BackendPreference::CUDA:
 		return cudaSelection;
 	}
 	throw std::invalid_argument("Unknown neural backend preference");
 }
 
 std::optional<BackendSelection> SelectBackend(BackendPreference preference,
-	const DeviceUuid& deviceUuid)
+	const DeviceUUID& deviceUUID)
 {
 	std::optional<BackendSelection> cudaSelection;
-	if (preference != BackendPreference::Cpu)
+	if (preference != BackendPreference::CPU)
 	{
-		if (const auto deviceIndex = backends::cuda::FindDeviceIndex(deviceUuid))
+		if (const auto deviceIndex = backends::cuda::FindDeviceIndex(deviceUUID))
 		{
-			cudaSelection = BackendSelection{Backend::Cuda, *deviceIndex, deviceUuid};
+			cudaSelection = BackendSelection{Backend::CUDA, *deviceIndex, deviceUUID};
 		}
 	}
-	return ResolveBackend(preference, deviceUuid, cudaSelection);
+	return ResolveBackend(preference, deviceUUID, cudaSelection);
 }
 
 }  // namespace neurus::bridge
