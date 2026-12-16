@@ -5,7 +5,7 @@
    invocation validation, CPU model parity and install-consumer checks.
 2. **Vulkan CPU staging (implemented in Neurus):** image copies, readback/upload,
    shader distribution and host completion dependency.
-3. **CUDA shared buffers (implemented on Windows):** device UUID matching,
+3. **CUDA shared buffers (implemented on Windows and Linux):** device UUID matching,
    capability probes, exportable dedicated Vulkan allocations, retained OS
    handles and CUDA DLPack imports. Bridge owns backend probing, handle export
    and lifetime, and the generic selection/import API; Neurus owns Vulkan

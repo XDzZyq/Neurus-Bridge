@@ -2,17 +2,16 @@
 
 Independent tensor-storage and Vulkan/accelerator interoperability for neural
 rendering. It provides a C++20 CPU buffer library, zero-copy DLPack exports,
-and an optional Vulkan interop library. The optional Windows CUDA Python
-extension selects an accelerator backend for a Vulkan device, exports native
-handles from host-owned Vulkan allocations, imports them as accelerator DLPack
-tensors, and owns the native handle lifetime.
+and an optional Vulkan interop library. The optional CUDA Python extension
+(Windows and Linux) selects an accelerator backend for a Vulkan device, exports
+native handles from host-owned Vulkan allocations, imports them as accelerator
+DLPack tensors, and owns the native handle lifetime.
 It has no dependency on the Neurus source tree, LibTorch, or a Python pass
 framework, and does not initialize an interpreter.
 
 **Implemented:** aligned CPU buffers, checked tensor metadata, owned DLPack
 leases (legacy and versioned), backend selection, Vulkan external-memory
-extension/handle planning and export, handle-lifetime management, and Windows
-CUDA imports. A Python extension exposes the same backend-neutral API.
+extension/handle planning and export, handle-lifetime management, and CUDA imports on Windows and Linux. A Python extension exposes the same backend-neutral API.
 
 **Not implemented in Bridge:** Vulkan image packing, external semaphores, Metal
 imports, render-graph execution, or backward through the bridge. The host must
@@ -108,8 +107,9 @@ Inputs are read-only **by convention**; PyTorch can still mutate their storage.
   to copy model outputs.
 - There is no implicit synchronization against concurrent host or GPU writers.
   Callers must serialize access. `neurus::bridge::ExternalBuffer` owns the
-  exported handle lifetime; the host keeps the Vulkan allocation alive until all
-  accelerator imports, DLPack consumers and GPU work complete.
+  exported native handle lifetime (opaque Win32 handle on Windows, opaque POSIX
+  file descriptor on Linux); the host keeps the Vulkan allocation alive until
+  all accelerator imports, DLPack consumers and GPU work complete.
 
 See [architecture](docs/architecture.md), [roadmap](docs/roadmap.md), and the
 [vendored DLPack provenance](third_party/dlpack/README.md).

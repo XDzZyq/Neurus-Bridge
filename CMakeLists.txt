@@ -70,13 +70,18 @@ if(NEURUS_BRIDGE_BUILD_PYTHON)
 	pybind11_add_module(_native bindings/python/Module.cpp)
 	target_link_libraries(_native PRIVATE NeurusBridge::Core)
 	target_include_directories(_native PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-	# CUDA is an optional import backend. The standalone core and non-Windows
-	# wheels remain independent of both CUDA and Vulkan.
-	if(WIN32)
+	# CUDA is an optional import backend. The standalone core and non-CUDA
+	# builds remain independent of CUDA; Vulkan is a separate optional target.
+	if(WIN32 OR (UNIX AND NOT APPLE))
 		find_package(CUDAToolkit QUIET)
 		if(CUDAToolkit_FOUND)
-			target_sources(_native PRIVATE src/platform/win/ExternalTensor.cpp)
-			target_link_libraries(_native PRIVATE CUDA::cudart_static)
+			if(WIN32)
+				target_sources(_native PRIVATE src/platform/win/ExternalTensor.cpp)
+				target_link_libraries(_native PRIVATE CUDA::cudart_static)
+			else()
+				target_sources(_native PRIVATE src/platform/linux/ExternalTensor.cpp)
+				target_link_libraries(_native PRIVATE CUDA::cudart)
+			endif()
 			target_compile_definitions(_native PRIVATE NEURUS_BRIDGE_WITH_CUDA=1)
 		endif()
 	endif()

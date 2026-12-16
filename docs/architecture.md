@@ -7,11 +7,14 @@ must follow DLPack's exactly-once deletion and capsule-renaming contracts.
 
 `src/platform/{win,linux,mac}` implements aligned host allocation and the
 platform half of the optional Vulkan interop target. Its CMake file selects one
-implementation; common source has no OS preprocessor branches. Windows probes
-Vulkan external-buffer support, enables the needed extension, exports opaque
-Win32 handles from host-owned Vulkan memory and closes them through the backend.
-Linux/macOS provide POSIX host allocation and explicitly report no external
-memory interop. Accelerator backend selection is separate from OS selection.
+implementation; common source has no OS preprocessor branches. Windows and
+Linux probe Vulkan external-buffer support, enable the backend's device
+extension, export opaque native handles from host-owned Vulkan memory and close
+them through the backend. Windows uses `VK_KHR_external_memory_win32` with an
+opaque Win32 handle; Linux uses `VK_KHR_external_memory_fd` with an opaque POSIX
+file descriptor. macOS provides POSIX host allocation and explicitly reports no
+external memory interop. Accelerator backend selection is separate from OS
+selection.
 
 `neurus_bridge_vulkan` is an optional target requiring the Vulkan SDK. It uses
 the raw Vulkan C API so the core stays Vulkan-free and other consumers do not
@@ -48,7 +51,8 @@ the Vulkan allocations and submissions; Bridge owns the exported native handle
 and its lifetime through `ExternalBuffer`.
 
 Bridge matches the accelerator device by Vulkan UUID, imports each exported
-handle, presents backend DLPack tensors and owns the import/transfer API. The
+handle (Win32 handle on Windows, file descriptor on Linux), presents backend
+DLPack tensors and owns the import/transfer API. The
 host remains the sole Vulkan submission authority. The first GPU route uses host
 completion waits between Vulkan and the accelerator. DLPack stream negotiation
 does not replace external semaphores; external timeline waits/signals remain
