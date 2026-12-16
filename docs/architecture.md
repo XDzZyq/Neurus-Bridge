@@ -11,11 +11,12 @@ and capsule-renaming contracts.
 selection service: CPU preference resolves to CPU, Automatic resolves to the
 supplied CUDA selection when present and CPU otherwise, and forced Cuda resolves
 to the supplied CUDA selection or `std::nullopt`. `SelectBackend(preference,
-deviceUuid)` is the stateless service that probes the platform layer's CUDA
-driver for a matching device UUID and resolves the result through
-`ResolveBackend`; the probe dynamically loads the driver (no CUDA runtime link
-in Core, so it cannot shadow PyTorch's bundled runtime). Python `select_backend`
-and C++ callers share this service.
+deviceUuid)` is the stateless service that probes the CUDA driver for a
+matching device UUID through the platform dynamic-library primitive and resolves
+the result through `ResolveBackend`; the generic probe in `src/CudaProbe.cpp`
+dynamically loads the driver (no CUDA runtime link in Core, so it cannot shadow
+PyTorch's bundled runtime). Python `select_backend` and C++ callers share this
+service.
 
 `ExternalMemory.hpp` tags each `ExternalMemoryView` with an explicit
 `ExternalMemoryKind` and `allocationSize`. `OpaqueHandle` describes an exported
@@ -31,33 +32,42 @@ and returns a CPU tensor with device `(kDLCPU, 0)`. Exporting retains the
 optional lease; the deleter frees only the wrapper/lease and never the host
 memory.
 
-`src/platform/{win,linux,mac}` implements aligned host allocation and the
-platform halves of the optional Vulkan and CUDA targets. Its CMake file selects
-one implementation; common source has no OS preprocessor branches. Windows and
-Linux probe Vulkan external-buffer support, enable the backend's device
-extension, export opaque native handles from host-owned Vulkan memory and close
-them through the backend. Windows uses `VK_KHR_external_memory_win32` with an
+`src/platform` implements OS primitives only, selected by CMake: aligned host
+allocation (`Allocation.{hpp,cpp}`), native handle classification, CUDA handle
+preparation and handle closing (`NativeHandle.{hpp,cpp}`), dynamic library
+loading (`DynamicLibrary.{hpp,cpp}`) and Vulkan external-memory handle
+translation (`VulkanExternalMemory.{hpp,cpp}`). Common source has no OS
+preprocessor branches, and the platform layer contains no device backend
+algorithms. Windows and Linux report the platform Vulkan external-memory
+extension name and handle type and export or close opaque native handles from
+host-owned Vulkan memory: Windows uses `VK_KHR_external_memory_win32` with an
 opaque Win32 handle; Linux uses `VK_KHR_external_memory_fd` with an opaque POSIX
-file descriptor. macOS provides POSIX host allocation and explicitly reports no
-external memory interop. Execution backends and OS platforms are separate
-concerns.
+file descriptor. macOS provides POSIX host allocation and dynamic library
+loading and explicitly reports no external-memory interop.
 
 `neurus_bridge_vulkan` is an optional target requiring the Vulkan SDK. It uses
 the raw Vulkan C API so the core stays Vulkan-free and other consumers do not
-need a specific Vulkan-HPP version. `neurus::bridge::ExternalBuffer` takes the
-host's `VkDevice` and `VkDeviceMemory`, generates the backend-selected native
-handle lazily, owns its lifetime, and exposes an `OpaqueHandle` view. The host
-keeps the Vulkan allocation and submission/synchronization ownership.
+need a specific Vulkan-HPP version. `QueryVulkanInterop` is implemented once in
+`src/VulkanInterop.cpp` from the platform-reported extension and handle type:
+it enumerates device extensions, requires the platform extension and checks
+exportability for the platform handle type. `neurus::bridge::ExternalBuffer`
+takes the host's `VkDevice` and `VkDeviceMemory`, generates the backend-selected
+native handle lazily, owns its lifetime, and exposes an `OpaqueHandle` view.
+The host keeps the Vulkan allocation and submission/synchronization ownership.
 
 `neurus_bridge_cuda` is an optional Windows/Linux target built when
 `CUDAToolkit` is found, independent of the Core and Vulkan targets. It links
-Core plus the CUDA runtime, matches the Vulkan UUID to a CUDA device through
-`FindCudaBackend`, imports an opaque OS handle with `ImportCudaExternalMemory`
-(duplicating the Linux file descriptor per import, importing the Win32 opaque
-handle on Windows) and owns the `cudaExternalMemory_t`/mapped-buffer lease with
+Core plus the CUDA runtime and contains the single generic CUDA backend
+implementation in `src/backends/cuda/ExternalTensor.cpp`, which has no OS
+branches. `FindCudaBackend` uses the same generic driver probe as
+`SelectBackend`, and `ImportCudaExternalMemory` asks
+`platform::NativeHandle` to prepare and classify the import handle (duplicating
+the Linux file descriptor per import, passing the borrowed Win32 opaque handle
+on Windows). The import owns the `cudaExternalMemory_t`/mapped-buffer lease with
 a destructor that frees on the importing CUDA device. `SynchronizeCudaDevice`
 waits for queued CUDA work. Core stays completely CUDA-free; CPU selection and
-host-pointer imports work without CUDA or Vulkan.
+host-pointer imports work without CUDA or Vulkan. Execution backends and OS
+platforms are orthogonal: there are no per-OS backend files.
 
 `bindings/python` publishes native objects, DLPack capsules and the stateless
 selection/import calls. It has no Torch C++ dependency and owns no interpreter.
@@ -72,9 +82,9 @@ executor interface.
 
 | Component | Owns |
 | --- | --- |
-| NeurusBridge Core | Native storage, DLPack exports, backend resolution, external-memory views, CPU host-pointer imports |
-| NeurusBridge Cuda (optional) | CUDA UUID matching, opaque external-memory import lease, device synchronization |
-| NeurusBridge Vulkan (optional) | Vulkan interop plan, exported buffer handle lifetime |
+| NeurusBridge Core | Native storage, DLPack exports, backend resolution, generic CUDA driver probe, external-memory views, CPU host-pointer imports |
+| NeurusBridge Cuda (optional) | Generic CUDA UUID matching, opaque external-memory import lease, device synchronization |
+| NeurusBridge Vulkan (optional) | Generic Vulkan interop plan, exported buffer handle lifetime |
 | Neurus-Lib | Submodule revision and selected environment pins |
 | Neurus | Interpreter/device lifecycle, neural execution, graph, Editor operations, submissions |
 

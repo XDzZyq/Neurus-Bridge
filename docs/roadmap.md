@@ -11,9 +11,12 @@
    (`ExternalBuffer`), explicit `ExternalMemoryKind` views, CPU host-pointer
    imports (`ExternalTensor::FromHostPointer`), and CUDA UUID matching,
    opaque-handle imports and synchronization in the optional
-   `neurus_bridge_cuda` target. The earlier `NeuralExecution` executor API was
-   removed from Bridge; Neurus owns neural execution. Neurus owns Vulkan
-   allocations and submissions. Host waits serialize Vulkan and CUDA.
+   `neurus_bridge_cuda` target. OS platforms and execution backends are
+   orthogonal: the platform layer provides only OS primitives, generic CUDA
+   import/sync/probe code has no OS branches, and there are no per-OS backend
+   files. The earlier `NeuralExecution` executor API was removed from Bridge;
+   Neurus owns neural execution. Neurus owns Vulkan allocations and submissions.
+   Host waits serialize Vulkan and CUDA.
 4. **Asynchronous synchronization:** external timelines, ownership transfers,
    submission segments, failed invocation recovery, generation/lease retirement.
 5. **Neurus integration (implemented):** pin the independently published bridge under

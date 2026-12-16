@@ -15,6 +15,7 @@ add_library(neurus_bridge_core STATIC
 	src/ExternalTensor.cpp
 	src/NeurusBridge.cpp
 	src/Backend.cpp
+	src/CudaProbe.cpp
 )
 add_library(NeurusBridge::Core ALIAS neurus_bridge_core)
 set_target_properties(neurus_bridge_core PROPERTIES
@@ -29,13 +30,16 @@ target_include_directories(neurus_bridge_core
 		$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 	PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
+if(CMAKE_DL_LIBS)
+	target_link_libraries(neurus_bridge_core PRIVATE ${CMAKE_DL_LIBS})
+endif()
 add_subdirectory(src/platform)
 
 if(WIN32 OR (UNIX AND NOT APPLE))
 	find_package(CUDAToolkit QUIET)
 	if(CUDAToolkit_FOUND)
 		add_library(neurus_bridge_cuda STATIC
-			${NEURUS_BRIDGE_CUDA_PLATFORM_SOURCE}
+			src/backends/cuda/ExternalTensor.cpp
 		)
 		add_library(NeurusBridge::Cuda ALIAS neurus_bridge_cuda)
 		set_target_properties(neurus_bridge_cuda PROPERTIES
@@ -47,6 +51,7 @@ if(WIN32 OR (UNIX AND NOT APPLE))
 			PUBLIC
 				$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
 				$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+			PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
 		)
 		if(WIN32)
 			target_link_libraries(neurus_bridge_cuda PUBLIC NeurusBridge::Core CUDA::cudart_static)

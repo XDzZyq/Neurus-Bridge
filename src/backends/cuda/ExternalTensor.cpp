@@ -1,8 +1,10 @@
 #include "neurus_bridge/Cuda.hpp"
 
+#include "CudaProbe.hpp"
+#include "platform/NativeHandle.hpp"
+
 #include <cuda_runtime_api.h>
 
-#include <cstring>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -59,13 +61,34 @@ ExternalTensor ImportCudaExternalMemory(std::uintptr_t handle, std::size_t alloc
 	if (!required || required > allocationSize)
 		throw std::invalid_argument("Invalid CUDA external-memory tensor");
 	CheckCuda(cudaSetDevice(device), "cudaSetDevice");
+	const platform::PreparedCudaHandle prepared =
+		platform::PrepareCudaImportHandle(static_cast<std::uint64_t>(handle));
 	cudaExternalMemoryHandleDesc import{};
-	import.type = cudaExternalMemoryHandleTypeOpaqueWin32;
-	import.handle.win32.handle = reinterpret_cast<void*>(handle);
+	switch (platform::CurrentNativeHandleKind())
+	{
+	case platform::NativeHandleKind::Win32Handle:
+		import.type = cudaExternalMemoryHandleTypeOpaqueWin32;
+		import.handle.win32.handle =
+			reinterpret_cast<void*>(static_cast<std::uintptr_t>(prepared.value));
+		break;
+	case platform::NativeHandleKind::PosixFd:
+		import.type = cudaExternalMemoryHandleTypeOpaqueFd;
+		import.handle.fd = static_cast<int>(prepared.value);
+		break;
+	}
 	import.size = allocationSize;
 	import.flags = cudaExternalMemoryDedicated;
 	cudaExternalMemory_t external = nullptr;
-	CheckCuda(cudaImportExternalMemory(&external, &import), "cudaImportExternalMemory");
+	try
+	{
+		CheckCuda(cudaImportExternalMemory(&external, &import), "cudaImportExternalMemory");
+	}
+	catch (...)
+	{
+		if (prepared.owned)
+			platform::ClosePreparedImportHandle(prepared.value);
+		throw;
+	}
 	void* data = nullptr;
 	cudaExternalMemoryBufferDesc mapping{};
 	mapping.offset = 0;
@@ -86,17 +109,10 @@ ExternalTensor ImportCudaExternalMemory(std::uintptr_t handle, std::size_t alloc
 
 std::optional<BackendSelection> FindCudaBackend(const DeviceUuid& deviceUuid)
 {
-	int count = 0;
-	if (cudaGetDeviceCount(&count) != cudaSuccess)
+	const auto deviceIndex = detail::FindCudaDeviceIndex(deviceUuid);
+	if (!deviceIndex)
 		return std::nullopt;
-	for (int device = 0; device < count; ++device)
-	{
-		cudaDeviceProp properties{};
-		if (cudaGetDeviceProperties(&properties, device) == cudaSuccess &&
-		    std::memcmp(properties.uuid.bytes, deviceUuid.data(), deviceUuid.size()) == 0)
-			return BackendSelection{Backend::Cuda, device, deviceUuid};
-	}
-	return std::nullopt;
+	return BackendSelection{Backend::Cuda, *deviceIndex, deviceUuid};
 }
 
 void SynchronizeCudaDevice(int device)

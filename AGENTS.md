@@ -5,8 +5,11 @@ bindings. Read README.md and docs/architecture.md before extending its APIs.
 
 - Keep Neurus, Qt, Editor and render-graph types out of this repository.
 - Use DLPack for tensor interchange; no LibTorch dependency in native targets.
-- OS-specific code belongs in src/platform/win, mac or linux, selected by CMake.
-- Execution backends and OS platforms are separate concerns.
+- OS-specific code belongs in src/platform/win, mac or linux, selected by CMake;
+  the platform layer exposes only OS primitives (allocation, native handles,
+  dynamic libraries, Vulkan handle translation).
+- Execution backends and OS platforms are separate concerns: generic backend
+  code lives in src/backends or Core with no OS branches or per-OS files.
 - The host owns Python initialization, Vulkan allocations and queue submissions;
   Bridge owns backend selection, external-memory handle export/lifetime and
   accelerator imports.

@@ -1,6 +1,7 @@
 #include "neurus_bridge/ExternalBuffer.hpp"
 
-#include "platform/VulkanInterop.hpp"
+#include "platform/NativeHandle.hpp"
+#include "platform/VulkanExternalMemory.hpp"
 
 #include <stdexcept>
 #include <utility>
@@ -22,7 +23,7 @@ ExternalBuffer::ExternalBuffer(VkDevice device, VkDeviceMemory memory,
 
 ExternalBuffer::~ExternalBuffer()
 {
-	platform::CloseMemoryHandle(m_exportedHandle);
+	platform::CloseNativeHandle(m_exportedHandle);
 }
 
 ExternalBuffer::ExternalBuffer(ExternalBuffer&& other) noexcept
@@ -38,7 +39,7 @@ ExternalBuffer& ExternalBuffer::operator=(ExternalBuffer&& other) noexcept
 {
 	if (this != &other)
 	{
-		platform::CloseMemoryHandle(m_exportedHandle);
+		platform::CloseNativeHandle(m_exportedHandle);
 		m_device = std::exchange(other.m_device, VK_NULL_HANDLE);
 		m_memory = std::exchange(other.m_memory, VK_NULL_HANDLE);
 		m_allocationSize = std::exchange(other.m_allocationSize, 0);
@@ -51,7 +52,7 @@ ExternalBuffer& ExternalBuffer::operator=(ExternalBuffer&& other) noexcept
 std::uint64_t ExternalBuffer::Handle() const
 {
 	if (!m_exportedHandle)
-		m_exportedHandle = platform::ExportMemoryHandle(m_device, m_memory, m_handleType);
+		m_exportedHandle = platform::ExportVulkanMemoryHandle(m_device, m_memory, m_handleType);
 	return m_exportedHandle;
 }
 

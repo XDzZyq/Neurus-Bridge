@@ -4,11 +4,11 @@
 
 #include <optional>
 
-namespace neurus::bridge::platform
+namespace neurus::bridge::detail
 {
 
 /// Probe the CUDA driver for a device whose UUID matches @p deviceUuid.
 /// Returns the CUDA device ordinal, or nullopt when the driver or device is absent.
 std::optional<int> FindCudaDeviceIndex(const DeviceUuid& deviceUuid);
 
-}  // namespace neurus::bridge::platform
+}  // namespace neurus::bridge::detail

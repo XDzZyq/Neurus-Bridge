@@ -17,9 +17,15 @@ extension/handle planning (`QueryVulkanInterop`), handle-lifetime management
 (`ExternalBuffer`), explicit `ExternalMemoryKind` views, CPU host-pointer
 imports, and CUDA opaque-handle imports on Windows and Linux through the
 optional `neurus_bridge_cuda` target. `SelectBackend` probes the CUDA driver
-through the platform layer without linking the CUDA runtime into Core. A
-Python extension exposes the same backend-neutral API and supports CPU and CUDA
-selections plus `ExternalTensor` in every build.
+through the platform dynamic-library primitive without linking the CUDA runtime
+into Core. A Python extension exposes the same backend-neutral API and supports
+CPU and CUDA selections plus `ExternalTensor` in every build.
+
+OS platforms and execution backends are orthogonal: `src/platform` provides
+only OS primitives (aligned allocation, native handle preparation/closing,
+dynamic library loading, Vulkan handle translation), while generic backend code
+lives in Core and `src/backends/cuda` with no OS preprocessor branches and no
+per-OS backend files.
 
 **Not implemented in Bridge:** Vulkan image packing, external semaphores, Metal
 imports, render-graph execution, backward through the bridge, or any neural
@@ -144,12 +150,12 @@ and foreign `dl_device`.
   checks), and wraps the host pointer without taking ownership. Its deleter
   releases only the wrapper/lease, never the host memory.
 - CUDA imports own a `cudaExternalMemory_t`/mapped-buffer lease and destroy it
-  on the owning CUDA device. Linux duplicates the opaque file descriptor per
-  import; Windows imports the opaque Win32 handle. Bridge's
-  `neurus::bridge::ExternalBuffer` owns the exported native handle lifetime
-  (opaque Win32 handle on Windows, opaque POSIX file descriptor on Linux); the
-  host keeps the Vulkan allocation alive until all accelerator imports, DLPack
-  consumers and GPU work complete.
+  on the owning CUDA device. The platform native-handle primitive duplicates
+  the opaque file descriptor on Linux and returns the borrowed Win32 handle on
+  Windows. Bridge's `neurus::bridge::ExternalBuffer` owns the exported native
+  handle lifetime (opaque Win32 handle on Windows, opaque POSIX file descriptor
+  on Linux); the host keeps the Vulkan allocation alive until all accelerator
+  imports, DLPack consumers and GPU work complete.
 - There is no implicit synchronization against concurrent host or GPU writers.
   Callers must serialize access.
 
