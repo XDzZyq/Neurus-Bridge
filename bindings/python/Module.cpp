@@ -1,6 +1,7 @@
 #include "neurus_bridge/Backend.hpp"
 #include "neurus_bridge/ExternalMemory.hpp"
 #include "neurus_bridge/ExternalTensor.hpp"
+#include "neurus_bridge/Import.hpp"
 #include "neurus_bridge/NeurusBridge.hpp"
 #ifdef NEURUS_BRIDGE_WITH_CUDA
 #include "neurus_bridge/CUDA.hpp"
@@ -168,51 +169,6 @@ std::optional<BackendSelection> ResolveSelection(BackendPreference preference,
 #endif
 }
 
-ExternalTensor ImportSelectionExternalMemory(const BackendSelection& selection,
-	std::uintptr_t handle, std::size_t allocationSize, TensorSpec spec, ExternalMemoryKind kind)
-{
-	switch (selection.backend)
-	{
-	case Backend::CPU:
-		if (kind != ExternalMemoryKind::HostPointer)
-			throw py::value_error("CPU external-memory import requires kind='host'");
-		if (selection.deviceIndex != 0)
-			throw std::runtime_error("CPU backend selection has an invalid device index");
-		return ExternalTensor::FromHostPointer(handle, allocationSize, std::move(spec));
-	case Backend::CUDA:
-		if (kind != ExternalMemoryKind::OpaqueHandle)
-			throw py::value_error("CUDA external-memory import requires kind='opaque'");
-		if (selection.deviceIndex < 0)
-			throw std::runtime_error("CUDA backend selection has an invalid device index");
-#ifdef NEURUS_BRIDGE_WITH_CUDA
-		return ImportCUDAExternalMemory(handle, allocationSize, std::move(spec),
-			selection.deviceIndex);
-#else
-		throw std::runtime_error("CUDA backend is not available in this build");
-#endif
-	}
-	throw std::runtime_error("Unknown external-memory backend");
-}
-
-void SynchronizeSelection(const BackendSelection& selection)
-{
-	switch (selection.backend)
-	{
-	case Backend::CPU:
-		return;
-	case Backend::CUDA:
-		if (selection.deviceIndex < 0)
-			throw std::runtime_error("CUDA backend selection has an invalid device index");
-#ifdef NEURUS_BRIDGE_WITH_CUDA
-		SynchronizeCUDADevice(selection.deviceIndex);
-		return;
-#else
-		throw std::runtime_error("CUDA backend is not available in this build");
-#endif
-	}
-	throw std::runtime_error("Unknown external-memory backend");
-}
-
 } // namespace
 
 PYBIND11_MODULE(_native, module)
@@ -263,10 +219,11 @@ PYBIND11_MODULE(_native, module)
 		{
 			const auto memoryKind = ParseMemoryKind(kind);
 			auto spec = TensorSpec{std::move(shape), ParseDType(dtype)};
+			const ExternalMemoryView view{memoryKind, static_cast<std::uint64_t>(handle),
+				static_cast<std::uint64_t>(allocationSize)};
 			try
 			{
-				return py::cast(ImportSelectionExternalMemory(selection, handle, allocationSize,
-					std::move(spec), memoryKind));
+				return py::cast(ImportExternalMemory(selection, view, std::move(spec)));
 			}
 			catch (const std::overflow_error& error)
 			{
@@ -277,7 +234,7 @@ PYBIND11_MODULE(_native, module)
 		   "Import an external allocation as a DLPack tensor; kind is 'opaque' for CUDA or 'host' for CPU.")
 		.def("synchronize", [](const BackendSelection& selection)
 		{
-			SynchronizeSelection(selection);
+			Synchronize(selection);
 		}, "Wait for queued accelerator work before Vulkan reuses the buffers; no-op on CPU.");
 
 	module.def("select_backend", [](const std::string& preference, py::bytes uuid) -> py::object

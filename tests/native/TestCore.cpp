@@ -1,6 +1,7 @@
 #include "neurus_bridge/Backend.hpp"
 #include "neurus_bridge/ExternalMemory.hpp"
 #include "neurus_bridge/ExternalTensor.hpp"
+#include "neurus_bridge/Import.hpp"
 #include "neurus_bridge/NeurusBridge.hpp"
 
 #include <array>
@@ -229,6 +230,41 @@ void checkExternalTensorValidation()
 		"Zero-size host view must be allowed within a nonzero allocation");
 }
 
+void checkImportService()
+{
+	DeviceUUID uuid{};
+	const BackendSelection CPU{Backend::CPU, 0, uuid};
+	std::array<float, 6> host{};
+	const ExternalMemoryView hostView{ExternalMemoryKind::HostPointer,
+		static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(host.data())),
+		static_cast<std::uint64_t>(sizeof(host))};
+	auto tensor = ImportExternalMemory(CPU, hostView, {{2, 3}, DType::Float32});
+	require(tensor.Backend() == "cpu" && tensor.Device() == 0,
+		"Incorrect imported CPU external metadata");
+	require(tensor.Data() == host.data() && tensor.ByteSize() == sizeof(host),
+		"Imported CPU external tensor must alias host memory");
+	require(tensor.Spec().shape.size() == 2 && tensor.Spec().shape[0] == 2 &&
+		tensor.Spec().shape[1] == 3 && tensor.Spec().dtype == DType::Float32,
+		"Incorrect imported CPU external spec");
+	host[5] = 4.0f;
+	require(static_cast<float*>(tensor.Data())[5] == 4.0f,
+		"Imported CPU external tensor must observe host writes");
+	Synchronize(CPU);
+
+	const ExternalMemoryView opaqueView{ExternalMemoryKind::OpaqueHandle,
+		static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(host.data())),
+		static_cast<std::uint64_t>(sizeof(host))};
+	rejects<std::invalid_argument>([&]
+	{
+		ImportExternalMemory(CPU, opaqueView, {{2, 3}, DType::Float32});
+	});
+	const BackendSelection CUDA{Backend::CUDA, 0, uuid};
+	rejects<std::invalid_argument>([&]
+	{
+		ImportExternalMemory(CUDA, hostView, {{2, 3}, DType::Float32});
+	});
+}
+
 void checkMetadata()
 {
 	rejects<std::invalid_argument>([] { TensorBuffer buffer({{-1}, DType::Float32}); });
@@ -261,6 +297,7 @@ int main()
 		checkExternalTensorCPU();
 		checkExternalTensorLease();
 		checkExternalTensorValidation();
+		checkImportService();
 		checkMetadata();
 		std::cout << "CPU storage, external tensors, DLPack ownership and bounds checks passed\n";
 		return 0;

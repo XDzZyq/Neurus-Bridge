@@ -15,6 +15,7 @@ if(WIN32 OR (UNIX AND NOT APPLE))
 			POSITION_INDEPENDENT_CODE ON
 		)
 		target_compile_features(neurus_bridge_cuda PUBLIC cxx_std_20)
+		target_compile_definitions(neurus_bridge_cuda PUBLIC NEURUS_BRIDGE_WITH_CUDA=1)
 		target_include_directories(neurus_bridge_cuda
 			PUBLIC
 				$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../include>
