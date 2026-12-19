@@ -265,6 +265,40 @@ void checkImportService()
 	});
 }
 
+void checkUInt32DType()
+{
+	require(ParseDType("uint32") == DType::UInt32, "uint32 parse");
+	require(DTypeName(DType::UInt32) == "uint32", "uint32 name");
+	const auto dltensor = ToDLPack(DType::UInt32);
+	require(dltensor.code == kDLUInt && dltensor.bits == 32 && dltensor.lanes == 1,
+		"uint32 DLPack dtype");
+	const TensorSpec spec{{2, 3}, DType::UInt32};
+	require(spec.ByteSize() == 24, "uint32 ByteSize");
+
+	TensorBuffer buffer(spec);
+	require(buffer.ByteSize() == 24, "uint32 TensorBuffer size");
+	static_cast<std::uint32_t*>(buffer.Data())[5] = 9;
+	auto* legacy = buffer.ExportDLPack();
+	require(legacy->dl_tensor.dtype.code == kDLUInt &&
+		legacy->dl_tensor.dtype.bits == 32 &&
+		static_cast<std::uint32_t*>(legacy->dl_tensor.data)[5] == 9,
+		"uint32 TensorBuffer DLPack export");
+	legacy->deleter(legacy);
+
+	std::array<std::uint32_t, 6> host{};
+	host[4] = 11;
+	auto tensor = ExternalTensor::FromHostPointer(
+		reinterpret_cast<std::uintptr_t>(host.data()), sizeof(host), spec);
+	require(tensor.Spec().dtype == DType::UInt32 && tensor.ByteSize() == 24,
+		"uint32 ExternalTensor spec");
+	auto* external = tensor.ExportDLPack();
+	require(external->dl_tensor.dtype.code == kDLUInt &&
+		external->dl_tensor.dtype.bits == 32 &&
+		static_cast<std::uint32_t*>(external->dl_tensor.data)[4] == 11,
+		"uint32 ExternalTensor DLPack export");
+	external->deleter(external);
+}
+
 void checkMetadata()
 {
 	rejects<std::invalid_argument>([] { TensorBuffer buffer({{-1}, DType::Float32}); });
@@ -298,6 +332,7 @@ int main()
 		checkExternalTensorLease();
 		checkExternalTensorValidation();
 		checkImportService();
+		checkUInt32DType();
 		checkMetadata();
 		std::cout << "CPU storage, external tensors, DLPack ownership and bounds checks passed\n";
 		return 0;

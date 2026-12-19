@@ -9,7 +9,7 @@ namespace neurus::bridge {
 
 namespace {
 constexpr DType kTypes[] = {DType::Float16, DType::Float32, DType::Float64, DType::BFloat16,
-	DType::Int32, DType::Int64, DType::UInt8, DType::Bool};
+	DType::Int32, DType::Int64, DType::UInt8, DType::UInt32, DType::Bool};
 }
 
 DType ParseDType(std::string_view name)
@@ -31,6 +31,7 @@ std::string_view DTypeName(DType dtype)
 	case DType::Int32: return "int32";
 	case DType::Int64: return "int64";
 	case DType::UInt8: return "uint8";
+	case DType::UInt32: return "uint32";
 	case DType::Bool: return "bool";
 	}
 	throw std::invalid_argument("Invalid dtype");
@@ -47,6 +48,7 @@ DLDataType ToDLPack(DType dtype)
 	case DType::Int32: return {kDLInt, 32, 1};
 	case DType::Int64: return {kDLInt, 64, 1};
 	case DType::UInt8: return {kDLUInt, 8, 1};
+	case DType::UInt32: return {kDLUInt, 32, 1};
 	case DType::Bool: return {kDLBool, 8, 1};
 	}
 	throw std::invalid_argument("Invalid dtype");

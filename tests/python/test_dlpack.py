@@ -39,6 +39,28 @@ def test_dtype_roundtrip_and_independent_exports_share_storage(dtype):
     assert torch.all(second == 1)
 
 
+def test_uint32_dtype_roundtrip_nbytes_and_dlpack():
+    if not hasattr(torch, "uint32"):
+        pytest.skip("torch.uint32 is unavailable")
+    buffer = NeurusBridge().allocate((2, 3), "uint32")
+    assert buffer.dtype == "uint32"
+    assert buffer.nbytes == 24
+    assert tuple(buffer.shape) == (2, 3)
+    tensor = torch.from_dlpack(buffer)
+    assert tensor.dtype == torch.uint32
+    assert tuple(tensor.shape) == (2, 3)
+
+    host = np.zeros((2, 3), dtype=np.uint32)
+    external = _cpu_selection().import_external_memory(
+        host.ctypes.data, host.nbytes, host.shape, "uint32", "host"
+    )
+    assert external.dtype == "uint32"
+    assert external.nbytes == host.nbytes
+    shared = torch.from_dlpack(external)
+    assert shared.dtype == torch.uint32
+    assert shared.data_ptr() == host.ctypes.data
+
+
 def test_consumer_keeps_storage_alive_without_bridge_or_buffer():
     bridge = NeurusBridge()
     buffer = bridge.allocate((17,))
