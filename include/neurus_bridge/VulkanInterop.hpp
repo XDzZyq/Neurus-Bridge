@@ -17,6 +17,8 @@ struct VulkanInteropPlan
 {
 	Backend backend = Backend::CPU;
 	bool externalMemory = false;
+	/// Storage-buffer export is available with storage and transfer usage.
+	bool storageBufferExternalMemory = false;
 	std::vector<std::string> deviceExtensions;
 	VkExternalMemoryHandleTypeFlagBits externalHandleType = {};
 };

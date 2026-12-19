@@ -96,6 +96,11 @@ if(NEURUS_BRIDGE_BUILD_TESTS)
 	add_executable(neurus_bridge_core_test tests/native/TestCore.cpp)
 	target_link_libraries(neurus_bridge_core_test PRIVATE NeurusBridge::Core)
 	add_test(NAME bridge_core COMMAND neurus_bridge_core_test)
+	if(NEURUS_BRIDGE_BUILD_VULKAN)
+		add_executable(neurus_bridge_vulkan_test tests/native/TestVulkanInterop.cpp)
+		target_link_libraries(neurus_bridge_vulkan_test PRIVATE NeurusBridge::Vulkan)
+		add_test(NAME bridge_vulkan_interop COMMAND neurus_bridge_vulkan_test)
+	endif()
 endif()
 
 install(TARGETS neurus_bridge_core EXPORT NeurusBridgeTargets
