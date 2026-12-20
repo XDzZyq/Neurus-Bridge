@@ -1112,6 +1112,32 @@ void checkPoolReuseAndGeneration(TestContext& context)
 	pool.Clear();
 }
 
+void checkPoolRetiredRetention(TestContext& context)
+{
+	const BackendSelection CPUSelection{Backend::CPU, 0, DeviceUUID{}};
+	ExternalBufferPool pool(context.device, context.physicalDevice);
+	std::weak_ptr<ExternalBuffer> oldEntry;
+	{
+		const std::shared_ptr<ExternalBuffer> first =
+			pool.Acquire("retired", 256, CPUSelection);
+		require(first != nullptr, "Pool retired-entry setup must allocate a buffer");
+		oldEntry = first;
+	}
+	require(!oldEntry.expired(),
+		"Pooled entry must remain alive while referenced by the map");
+	const std::shared_ptr<ExternalBuffer> replacement =
+		pool.Acquire("retired", 512, CPUSelection);
+	require(replacement != nullptr, "Replacement pool Acquire must return a buffer");
+	require(replacement->ByteSize() == 512,
+		"Replacement buffer must have the requested byte size");
+	require(!oldEntry.expired(),
+		"Replaced pool entry must be retained until Clear");
+	pool.Clear();
+	require(oldEntry.expired(), "Clear must release retired pool entries");
+	require(replacement != nullptr && replacement->ByteSize() == 512,
+		"Outstanding lease must remain valid after Clear");
+}
+
 void checkPoolInvalidAndUnsupported(TestContext& context)
 {
 	const VkDevice nonnullDevice = NonnullHandle<VkDevice>();
@@ -1253,6 +1279,7 @@ int main()
 		checkCudaCapability(context);
 		checkPoolSupport(context);
 		checkPoolReuseAndGeneration(context);
+		checkPoolRetiredRetention(context);
 		checkPoolInvalidAndUnsupported(context);
 		checkPoolDestruction(context);
 		context.RequireNoValidationErrors();

@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 namespace neurus::bridge
 {
@@ -18,8 +19,9 @@ namespace neurus::bridge
 ///
 /// A matching key, byte size and backend selection reuses the pooled buffer and
 /// generation. Mismatches allocate a new buffer with a monotonic nonzero
-/// generation before replacing the entry; outstanding shared_ptr leases remain
-/// valid after replacement and Clear().
+/// generation before replacing the entry; replaced allocations are retained in
+/// retired storage until Clear(). Outstanding shared_ptr leases remain valid
+/// after replacement and Clear().
 class ExternalBufferPool
 {
 public:
@@ -38,6 +40,7 @@ private:
 	VkDevice m_device = VK_NULL_HANDLE;
 	VkPhysicalDevice m_physicalDevice = VK_NULL_HANDLE;
 	std::unordered_map<std::string, std::shared_ptr<ExternalBuffer>> m_entries;
+	std::vector<std::shared_ptr<ExternalBuffer>> m_retired;
 	std::uint64_t m_nextGeneration = 0;
 };
 

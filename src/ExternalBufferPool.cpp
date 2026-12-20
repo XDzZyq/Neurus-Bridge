@@ -71,7 +71,15 @@ std::shared_ptr<ExternalBuffer> ExternalBufferPool::Acquire(
 	const std::uint64_t generation = m_nextGeneration + 1;
 	auto buffer = std::make_shared<ExternalBuffer>(m_device, m_physicalDevice, selection,
 		byteSize, generation, debugName);
-	m_entries.insert_or_assign(keyString, buffer);
+	if (entry != m_entries.end())
+	{
+		m_retired.push_back(entry->second);
+		entry->second = buffer;
+	}
+	else
+	{
+		m_entries.emplace(keyString, buffer);
+	}
 	m_nextGeneration = generation;
 	return buffer;
 }
@@ -79,6 +87,7 @@ std::shared_ptr<ExternalBuffer> ExternalBufferPool::Acquire(
 void ExternalBufferPool::Clear()
 {
 	m_entries.clear();
+	m_retired.clear();
 }
 
 }  // namespace neurus::bridge
