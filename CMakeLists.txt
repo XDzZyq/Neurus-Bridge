@@ -4,10 +4,11 @@ project(NeurusBridge VERSION 0.1.0 LANGUAGES CXX)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 option(NEURUS_BRIDGE_BUILD_PYTHON "Build the Python extension" OFF)
-option(NEURUS_BRIDGE_BUILD_VULKAN "Build the Vulkan external-memory interop library" OFF)
+option(NEURUS_BRIDGE_BUILD_VULKAN "Build the Vulkan external transport library" OFF)
 option(NEURUS_BRIDGE_BUILD_TESTS "Build standalone native tests" ${PROJECT_IS_TOP_LEVEL})
 
 set(NEURUS_BRIDGE_HAS_CUDA OFF)
+set(NEURUS_BRIDGE_HAS_VULKAN OFF)
 set(NEURUS_BRIDGE_BACKEND_TARGETS "")
 
 add_library(neurus_bridge_core STATIC
@@ -40,6 +41,7 @@ add_subdirectory(src/platforms)
 add_subdirectory(src/backends)
 
 if(NEURUS_BRIDGE_BUILD_VULKAN)
+	set(NEURUS_BRIDGE_HAS_VULKAN ON)
 	if(NOT TARGET Vulkan::Vulkan)
 		if(UNIX AND NOT APPLE AND DEFINED ENV{VULKAN_SDK}
 		   AND EXISTS "$ENV{VULKAN_SDK}/lib/VulkanLoader/lib/libvulkan.so"

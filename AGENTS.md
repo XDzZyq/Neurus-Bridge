@@ -14,11 +14,15 @@ bindings. Read README.md and docs/architecture.md before extending its APIs.
   its `FindDeviceIndex` forces CPU device index 0. Backend targets are
   independent; a platform may build several backends at once (each adds itself
   to `NEURUS_BRIDGE_BACKEND_TARGETS`).
-- The host owns Python initialization, Vulkan allocations and queue submissions;
-  Bridge owns backend selection, external-memory handle export/lifetime and
-  accelerator imports.
-- The optional Vulkan interop target uses the raw Vulkan C API from the SDK; do
-  not add Vulkan-HPP to Core or require Vulkan for CPU-only builds.
+- The host owns Python initialization, the Vulkan device, ordinary
+  `VkImage`/`VkBuffer` resources, graph barriers, command submission, host
+  waits, and the `ExternalBufferPool` object with its drain/synchronize/clear
+  lifecycle; Bridge owns backend selection, external transport buffer
+  allocation/mapping/export, copy recording, internal-buffer barriers, pooled
+  entry reuse/retirement, and accelerator imports.
+- The optional Vulkan interop target owns `ExternalBuffer`/`ExternalBufferPool`
+  and uses the raw Vulkan C API from the SDK; do not add Vulkan-HPP to Core or
+  require Vulkan for CPU-only builds.
 - Preserve explicit ownership through exports and asynchronous consumers.
 - Unsupported paths must fail explicitly; do not advertise unimplemented GPU support.
 - Use upper-case acronyms in all identifiers and file names (`CUDA`, `CPU`,

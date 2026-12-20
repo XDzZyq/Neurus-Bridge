@@ -12,9 +12,9 @@ namespace neurus::bridge
 
 /// Vulkan device requirements selected by Neurus-Bridge for the backend it can
 /// use with this physical device. The host enables the listed extensions before
-/// device creation and uses the handle type when allocating exported memory.
-/// externalMemory reports transfer source/destination buffer exportability for
-/// externalHandleType.
+/// device creation; Bridge ExternalBuffer allocates and exports transport memory
+/// with externalHandleType. externalMemory reports transfer source/destination
+/// buffer exportability for that handle type.
 struct VulkanInteropPlan
 {
 	Backend backend = Backend::CPU;
