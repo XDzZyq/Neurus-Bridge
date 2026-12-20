@@ -1,5 +1,6 @@
 #include "neurus_bridge/ExternalBuffer.hpp"
 
+#include "ExternalBufferSupport.hpp"
 #include "neurus_bridge/VulkanInterop.hpp"
 #include "platforms/NativeHandle.hpp"
 #include "platforms/VulkanExternalMemory.hpp"
@@ -13,25 +14,6 @@ namespace neurus::bridge
 
 namespace
 {
-
-constexpr VkExternalMemoryHandleTypeFlagBits kNoHandleType =
-	static_cast<VkExternalMemoryHandleTypeFlagBits>(0);
-
-void ValidateBackendSelection(const BackendSelection& selection)
-{
-	switch (selection.backend)
-	{
-	case Backend::CPU:
-		if (selection.deviceIndex != 0)
-			throw std::invalid_argument("CPU external buffer requires device index 0");
-		return;
-	case Backend::CUDA:
-		if (selection.deviceIndex < 0)
-			throw std::invalid_argument("CUDA external buffer requires a nonnegative device index");
-		return;
-	}
-	throw std::invalid_argument("Unknown external buffer backend");
-}
 
 std::uint32_t SelectMemoryType(VkPhysicalDevice physicalDevice, std::uint32_t typeBits,
 	VkMemoryPropertyFlags required, VkMemoryPropertyFlags preferred)
@@ -193,16 +175,16 @@ ExternalBuffer::ExternalBuffer(VkDevice device, VkPhysicalDevice physicalDevice,
 		throw std::invalid_argument("External buffer requires a nonzero byte size");
 	if (!m_generation)
 		throw std::invalid_argument("External buffer requires a nonzero generation");
-	ValidateBackendSelection(m_selection);
+	detail::ValidateBackendSelection(m_selection);
 
 	const bool cudaPath = m_selection.backend == Backend::CUDA;
-	VkExternalMemoryHandleTypeFlagBits handleType = kNoHandleType;
+	VkExternalMemoryHandleTypeFlagBits handleType = detail::kNoExternalHandleType;
 	VkExternalMemoryBufferCreateInfo externalBufferInfo{
 		VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
 	if (cudaPath)
 	{
 		const VulkanInteropPlan plan = QueryVulkanInterop(physicalDevice);
-		if (!plan.externalMemory || plan.externalHandleType == kNoHandleType)
+		if (!detail::HasTransferExport(plan))
 			throw std::runtime_error(
 				"Vulkan external-memory export is unavailable for the selected CUDA backend");
 		handleType = plan.externalHandleType;

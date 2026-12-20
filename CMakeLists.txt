@@ -52,6 +52,7 @@ if(NEURUS_BRIDGE_BUILD_VULKAN)
 	add_library(neurus_bridge_vulkan STATIC
 		src/VulkanInterop.cpp
 		src/ExternalBuffer.cpp
+		src/ExternalBufferPool.cpp
 		${NEURUS_BRIDGE_VULKAN_PLATFORM_SOURCE}
 	)
 	add_library(NeurusBridge::Vulkan ALIAS neurus_bridge_vulkan)

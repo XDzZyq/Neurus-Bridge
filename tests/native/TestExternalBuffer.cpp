@@ -1,4 +1,5 @@
 #include "neurus_bridge/ExternalBuffer.hpp"
+#include "neurus_bridge/ExternalBufferPool.hpp"
 #include "neurus_bridge/VulkanInterop.hpp"
 
 #include <vulkan/vulkan.h>
@@ -8,6 +9,7 @@
 #include <cstring>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -993,6 +995,244 @@ void checkCudaCapability(TestContext& context)
 	vkDestroyDevice(interopDevice, nullptr);
 }
 
+void WriteMappedLease(const std::shared_ptr<ExternalBuffer>& buffer, std::uint8_t seed)
+{
+	require(buffer != nullptr, "Expected a pooled external buffer lease");
+	const ExternalMemoryView view = buffer->View();
+	require(view.kind == ExternalMemoryKind::HostPointer,
+		"Pooled CPU external buffer must expose a host pointer");
+	require(view.nativeHandle != 0, "Pooled CPU external buffer view must be nonzero");
+	const std::uint64_t byteSize = buffer->ByteSize();
+	auto* bytes = reinterpret_cast<std::uint8_t*>(
+		static_cast<std::uintptr_t>(view.nativeHandle));
+	for (std::uint64_t i = 0; i < byteSize; ++i)
+		bytes[i] = static_cast<std::uint8_t>((i * 7u + seed) & 0xFFu);
+	for (std::uint64_t i = 0; i < byteSize; ++i)
+	{
+		require(bytes[i] == static_cast<std::uint8_t>((i * 7u + seed) & 0xFFu),
+			"Pooled CPU external buffer lease must remain mapped and usable");
+	}
+}
+
+void checkPoolSupport(TestContext& context)
+{
+	const VulkanInteropPlan plan = QueryVulkanInterop(context.physicalDevice);
+	const bool expectsCUDA = plan.externalMemory &&
+		plan.externalHandleType != static_cast<VkExternalMemoryHandleTypeFlagBits>(0);
+	ExternalBufferPool pool(context.device, context.physicalDevice);
+	require(pool.Supports(BackendSelection{Backend::CPU, 0, DeviceUUID{}}),
+		"CPU selection must be supported by the external buffer pool");
+	require(pool.Supports(BackendSelection{Backend::CUDA, 0, DeviceUUID{}}) == expectsCUDA,
+		"CUDA support must match external-memory export capability");
+	require(!pool.Supports(BackendSelection{Backend::CPU, 1, DeviceUUID{}}),
+		"CPU selection with nonzero device index must be unsupported");
+	require(!pool.Supports(BackendSelection{Backend::CUDA, -1, DeviceUUID{}}),
+		"CUDA selection with negative device index must be unsupported");
+	require(!pool.Supports(BackendSelection{static_cast<Backend>(2), 0, DeviceUUID{}}),
+		"Unknown backend selection must be unsupported");
+}
+
+void checkPoolReuseAndGeneration(TestContext& context)
+{
+	DeviceUUID uuidA{};
+	DeviceUUID uuidB{};
+	for (std::uint8_t i = 0; i < uuidA.size(); ++i)
+	{
+		uuidA[i] = static_cast<std::uint8_t>(i + 1);
+		uuidB[i] = static_cast<std::uint8_t>(0xF0u + i);
+	}
+	const BackendSelection selectionA{Backend::CPU, 0, uuidA};
+	const BackendSelection selectionB{Backend::CPU, 0, uuidB};
+	constexpr std::uint64_t kByteSize = 256;
+	constexpr std::uint64_t kLargerByteSize = 512;
+	ExternalBufferPool pool(context.device, context.physicalDevice);
+
+	const std::shared_ptr<ExternalBuffer> first =
+		pool.Acquire("alpha", kByteSize, selectionA, "PoolAlpha");
+	require(first != nullptr, "Pool Acquire must return a buffer");
+	require(first->Generation() != 0, "Pooled buffer generation must be nonzero");
+	require(first->ByteSize() == kByteSize, "Pooled buffer byte size mismatch");
+	const std::uint64_t firstGeneration = first->Generation();
+	const ExternalMemoryView firstView = first->View();
+	WriteMappedLease(first, 5);
+
+	const std::shared_ptr<ExternalBuffer> reused = pool.Acquire("alpha", kByteSize, selectionA);
+	require(reused == first, "Matching pool Acquire must reuse the existing lease");
+	require(reused->Generation() == firstGeneration,
+		"Matching pool Acquire must preserve the buffer generation");
+
+	const std::shared_ptr<ExternalBuffer> resized =
+		pool.Acquire("alpha", kLargerByteSize, selectionA);
+	require(resized != first, "Different byte size must allocate a distinct pooled buffer");
+	require(resized->Generation() > firstGeneration,
+		"Replacement buffer must have a larger generation");
+	require(resized->ByteSize() == kLargerByteSize,
+		"Replacement buffer must have the requested byte size");
+	require(first->Generation() == firstGeneration && first->ByteSize() == kByteSize,
+		"Replaced buffer lease must keep its metadata");
+	require(first->View().nativeHandle == firstView.nativeHandle,
+		"Replaced buffer lease must keep its view");
+	WriteMappedLease(first, 11);
+
+	const std::shared_ptr<ExternalBuffer> differentKey =
+		pool.Acquire("beta", kLargerByteSize, selectionA);
+	require(differentKey != resized && differentKey != first,
+		"Different key must allocate a distinct pooled buffer");
+	require(differentKey->Generation() > resized->Generation(),
+		"Different key must receive a larger generation");
+
+	const std::shared_ptr<ExternalBuffer> otherSelectionBase =
+		pool.Acquire("gamma", kByteSize, selectionA);
+	const std::shared_ptr<ExternalBuffer> otherSelection =
+		pool.Acquire("gamma", kByteSize, selectionB);
+	require(otherSelection != otherSelectionBase,
+		"Different selection must allocate a distinct pooled buffer");
+	require(otherSelection->Generation() > otherSelectionBase->Generation(),
+		"Different selection must receive a larger generation");
+	require(otherSelection->Selection().deviceUUID == uuidB,
+		"Pooled buffer must preserve the replaced selection");
+	require(pool.Acquire("gamma", kByteSize, selectionB) == otherSelection,
+		"Replaced selection must be reused on matching Acquire");
+	const std::uint64_t maxGenerationBeforeClear = otherSelection->Generation();
+
+	pool.Clear();
+	require(first != nullptr && resized != nullptr && otherSelection != nullptr,
+		"Cleared pool leases must remain valid");
+	WriteMappedLease(resized, 23);
+	const std::shared_ptr<ExternalBuffer> afterClear =
+		pool.Acquire("alpha", kLargerByteSize, selectionA);
+	require(afterClear != resized,
+		"Acquire after Clear must allocate a fresh buffer even for a prior key");
+	require(afterClear->Generation() > maxGenerationBeforeClear,
+		"Generation counter must remain monotonic across Clear");
+	require(afterClear->View().nativeHandle != resized->View().nativeHandle,
+		"Acquire after Clear must allocate distinct mapped memory");
+	WriteMappedLease(resized, 29);
+	pool.Clear();
+	pool.Clear();
+}
+
+void checkPoolInvalidAndUnsupported(TestContext& context)
+{
+	const VkDevice nonnullDevice = NonnullHandle<VkDevice>();
+	const VkPhysicalDevice nonnullPhysicalDevice = NonnullHandle<VkPhysicalDevice>();
+	rejects<std::invalid_argument>([&]
+	{
+		ExternalBufferPool pool(VK_NULL_HANDLE, nonnullPhysicalDevice);
+	});
+	rejects<std::invalid_argument>([&]
+	{
+		ExternalBufferPool pool(nonnullDevice, VK_NULL_HANDLE);
+	});
+
+	ExternalBufferPool pool(context.device, context.physicalDevice);
+	const BackendSelection CPUSelection{Backend::CPU, 0, DeviceUUID{}};
+	rejects<std::invalid_argument>([&]
+	{
+		(void)pool.Acquire("", 256, CPUSelection);
+	});
+	rejects<std::invalid_argument>([&]
+	{
+		(void)pool.Acquire("key", 0, CPUSelection);
+	});
+	rejects<std::invalid_argument>([&]
+	{
+		(void)pool.Acquire("key", 256, BackendSelection{Backend::CPU, 1, DeviceUUID{}});
+	});
+	rejects<std::invalid_argument>([&]
+	{
+		(void)pool.Acquire("key", 256, BackendSelection{Backend::CUDA, -1, DeviceUUID{}});
+	});
+	rejects<std::invalid_argument>([&]
+	{
+		(void)pool.Acquire("key", 256,
+			BackendSelection{static_cast<Backend>(2), 0, DeviceUUID{}});
+	});
+
+	const VulkanInteropPlan plan = QueryVulkanInterop(context.physicalDevice);
+	const bool supportsCUDA = plan.externalMemory &&
+		plan.externalHandleType != static_cast<VkExternalMemoryHandleTypeFlagBits>(0);
+	const BackendSelection CUDASelection{Backend::CUDA, 0, DeviceUUID{}};
+	if (!supportsCUDA)
+	{
+		const std::shared_ptr<ExternalBuffer> existing =
+			pool.Acquire("shared", 256, CPUSelection);
+		rejects<std::runtime_error>([&]
+		{
+			(void)pool.Acquire("shared", 256, CUDASelection);
+		});
+		require(pool.Acquire("shared", 256, CPUSelection) == existing,
+			"Failed CUDA acquire must leave the existing pooled entry unchanged");
+		std::cout << "CUDA external-memory export unsupported; pool rejection path passed\n";
+		return;
+	}
+
+	std::vector<const char*> extensionNames;
+	for (const std::string& extension : plan.deviceExtensions)
+		extensionNames.push_back(extension.c_str());
+	require(!extensionNames.empty(), "CUDA interop plan must request a device extension");
+	const VkDevice interopDevice = CreateDeviceFor(context.physicalDevice,
+		context.queueFamilyIndex, extensionNames);
+	require(interopDevice != VK_NULL_HANDLE,
+		"Failed to create Vulkan device with external-memory extensions");
+	{
+		ExternalBufferPool cudaPool(interopDevice, context.physicalDevice);
+		require(cudaPool.Supports(CUDASelection),
+			"Capable device must support CUDA pooled buffers");
+		const std::shared_ptr<ExternalBuffer> buffer =
+			cudaPool.Acquire("cuda", 256, CUDASelection, "PooledCudaExternalBuffer");
+		require(buffer != nullptr, "CUDA pool Acquire must return a buffer");
+		const ExternalMemoryView view = buffer->View();
+		require(view.kind == ExternalMemoryKind::OpaqueHandle,
+			"CUDA pooled buffer view must be an opaque handle");
+		require(view.nativeHandle != 0, "CUDA pooled buffer handle must be nonzero");
+		require(view.allocationSize >= 256,
+			"CUDA pooled buffer allocation size must cover its byte size");
+		require(buffer->Selection().backend == Backend::CUDA &&
+			buffer->Selection().deviceIndex == 0,
+			"CUDA pooled buffer must preserve its backend selection");
+		require(buffer->Generation() != 0 && buffer->ByteSize() == 256,
+			"CUDA pooled buffer metadata mismatch");
+		const std::shared_ptr<ExternalBuffer> reused =
+			cudaPool.Acquire("cuda", 256, CUDASelection);
+		require(reused == buffer, "Matching CUDA pool Acquire must reuse the buffer");
+		cudaPool.Clear();
+	}
+	vkDestroyDevice(interopDevice, nullptr);
+}
+
+void checkPoolDestruction(TestContext& context)
+{
+	const BackendSelection CPUSelection{Backend::CPU, 0, DeviceUUID{}};
+	std::shared_ptr<ExternalBuffer> liveLease;
+	{
+		ExternalBufferPool pool(context.device, context.physicalDevice);
+		liveLease = pool.Acquire("kept", 256, CPUSelection);
+		(void)pool.Acquire("unused", 128, CPUSelection);
+		require(liveLease != nullptr, "Pool destruction setup must allocate a lease");
+	}
+	require(liveLease->ByteSize() == 256,
+		"Outstanding lease must survive pool destruction with live entries");
+	WriteMappedLease(liveLease, 41);
+	liveLease.reset();
+
+	std::shared_ptr<ExternalBuffer> clearedLease;
+	{
+		ExternalBufferPool pool(context.device, context.physicalDevice);
+		clearedLease = pool.Acquire("cleared", 512, CPUSelection);
+		pool.Clear();
+	}
+	require(clearedLease != nullptr && clearedLease->ByteSize() == 512,
+		"Outstanding lease must survive Clear and pool destruction");
+	WriteMappedLease(clearedLease, 53);
+	clearedLease.reset();
+
+	{
+		ExternalBufferPool pool(context.device, context.physicalDevice);
+		(void)pool.Acquire("live", 256, CPUSelection);
+	}
+}
+
 }  // namespace
 
 int main()
@@ -1011,8 +1251,12 @@ int main()
 		checkBufferToBufferCopy(context);
 		checkCopyValidation(context);
 		checkCudaCapability(context);
+		checkPoolSupport(context);
+		checkPoolReuseAndGeneration(context);
+		checkPoolInvalidAndUnsupported(context);
+		checkPoolDestruction(context);
 		context.RequireNoValidationErrors();
-		std::cout << "Vulkan external buffer allocation, copy and validation checks passed\n";
+		std::cout << "Vulkan external buffer allocation, pool, copy and validation checks passed\n";
 		return 0;
 	}
 	catch (const std::exception& error)
