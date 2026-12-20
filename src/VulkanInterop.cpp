@@ -46,14 +46,6 @@ VulkanInteropPlan QueryVulkanInterop(VkPhysicalDevice physicalDevice)
 	plan.externalMemory = true;
 	plan.deviceExtensions.emplace_back(platformSupport.extensionName);
 	plan.externalHandleType = platformSupport.handleType;
-
-	info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-		VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-	VkExternalBufferProperties storageProperties{VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
-	vkGetPhysicalDeviceExternalBufferProperties(physicalDevice, &info, &storageProperties);
-	if (storageProperties.externalMemoryProperties.externalMemoryFeatures &
-	    VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT)
-		plan.storageBufferExternalMemory = true;
 	return plan;
 }
 

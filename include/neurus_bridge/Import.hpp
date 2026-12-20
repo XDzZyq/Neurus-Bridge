@@ -14,7 +14,7 @@
 namespace neurus::bridge
 {
 
-/// @brief Imports one host-owned external-memory view for @p selection.
+/// @brief Imports one Bridge- or host-owned external-memory view for @p selection.
 /// @throws std::invalid_argument for a backend/kind mismatch or invalid view/spec
 /// @throws std::runtime_error when a selected CUDA backend is unavailable
 inline ExternalTensor ImportExternalMemory(const BackendSelection& selection,

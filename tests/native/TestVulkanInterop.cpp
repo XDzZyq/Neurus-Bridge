@@ -23,8 +23,6 @@ void checkNullPhysicalDevice()
 	const VulkanInteropPlan plan = QueryVulkanInterop(VK_NULL_HANDLE);
 	require(plan.backend == Backend::CPU, "Null physical device must select the CPU backend");
 	require(!plan.externalMemory, "Null physical device must not report external memory");
-	require(!plan.storageBufferExternalMemory,
-		"Null physical device must not report storage-buffer external memory");
 	require(plan.deviceExtensions.empty(),
 		"Null physical device must not request device extensions");
 	require(plan.externalHandleType == static_cast<VkExternalMemoryHandleTypeFlagBits>(0),
@@ -69,29 +67,34 @@ void checkAvailableDevices()
 	if (enumerateResult != VK_SUCCESS)
 		devices.clear();
 
-	std::uint32_t reportedStorage = 0;
+	std::uint32_t reportedExternal = 0;
 	for (const VkPhysicalDevice physicalDevice : devices)
 	{
 		const VulkanInteropPlan plan = QueryVulkanInterop(physicalDevice);
-		if (plan.storageBufferExternalMemory)
+		if (plan.externalMemory)
 		{
-			++reportedStorage;
-			require(plan.externalMemory,
-				"Storage-buffer export capability requires transfer external memory");
+			++reportedExternal;
+			require(plan.backend == Backend::CUDA,
+				"External memory capability must report the CUDA backend");
+			require(!plan.deviceExtensions.empty(),
+				"External memory capability must request its device extension");
+			require(plan.externalHandleType != static_cast<VkExternalMemoryHandleTypeFlagBits>(0),
+				"External memory capability must report its handle type");
 		}
-		if (!plan.externalMemory)
-			continue;
-		require(plan.backend == Backend::CUDA,
-			"External memory capability must report the CUDA backend");
-		require(!plan.deviceExtensions.empty(),
-			"External memory capability must request its device extension");
-		require(plan.externalHandleType != static_cast<VkExternalMemoryHandleTypeFlagBits>(0),
-			"External memory capability must report its handle type");
+		else
+		{
+			require(plan.backend == Backend::CPU,
+				"Missing external memory capability must select the CPU backend");
+			require(plan.deviceExtensions.empty(),
+				"Missing external memory capability must not request device extensions");
+			require(plan.externalHandleType == static_cast<VkExternalMemoryHandleTypeFlagBits>(0),
+				"Missing external memory capability must not report an external handle type");
+		}
 	}
 	vkDestroyInstance(instance, nullptr);
 	std::cout << "Vulkan interop capability checks passed (" << deviceCount
-	          << " device(s), " << reportedStorage
-	          << " reporting storage-buffer export)\n";
+	          << " device(s), " << reportedExternal
+	          << " reporting transfer export)\n";
 }
 
 } // namespace
