@@ -31,12 +31,22 @@ struct BackendSelection
 	Backend backend = Backend::CPU;
 	int deviceIndex = 0;
 	DeviceUUID deviceUUID{};
+
+	bool operator==(const BackendSelection&) const = default;
 };
 
 BackendPreference ParseBackendPreference(std::string_view value);
+
+/// Non-throwing preference parser; empty string parses as Automatic like ParseBackendPreference().
+std::optional<BackendPreference> TryParseBackendPreference(std::string_view value);
+
 std::string_view BackendPreferenceName(BackendPreference preference);
 Backend ParseBackend(std::string_view value);
 std::string_view BackendName(Backend backend);
+
+/// Validates backend and deviceIndex (CPU requires 0, CUDA requires >=0, unknown rejects);
+/// throws std::invalid_argument.
+void ValidateBackendSelection(const BackendSelection& selection);
 
 /// Pure backend resolution. CPU is always available; CUDA is available only
 /// when @p cudaSelection describes a matching CUDA device.

@@ -2,24 +2,27 @@
 
 Independent tensor-storage and Vulkan/accelerator interoperability for neural
 rendering. It provides a C++20 CPU buffer library, zero-copy DLPack exports,
-stateless backend-selection and Vulkan interop-planning services, and optional
-Vulkan external-memory and CUDA import libraries. CPU and CUDA external-memory
-imports share one Python API.
-Bridge owns backend resolution, external-memory handle export and import
-lifetime, and never owns an executor, a Python pass framework or a renderer.
-It has no dependency on the Neurus source tree, LibTorch, or a Python pass
-framework, and does not initialize an interpreter.
+stateless backend-selection and Vulkan interop-planning services, an optional
+Vulkan external-transport library, and optional CUDA import libraries. CPU and
+CUDA external-memory imports share one Python API.
+Bridge owns backend resolution, external transport buffer allocation/mapping/
+export, copy recording and internal-buffer barriers, pooling, and
+external-memory handle export and import lifetime; it never owns an executor, a
+Python pass framework, a renderer, queue submissions or host waits. It has no
+dependency on the Neurus source tree, LibTorch, or a Python pass framework, and
+does not initialize an interpreter.
 
 **Implemented:** aligned CPU buffers, checked tensor metadata, owned DLPack
 leases (legacy and versioned), stateless backend selection (`SelectBackend`,
 pure `ResolveBackend` and Python `select_backend`), Vulkan external-memory
-extension/handle planning (`QueryVulkanInterop`), handle-lifetime management
-(`ExternalBuffer`), explicit `ExternalMemoryKind` views, CPU host-pointer
-imports, and CUDA opaque-handle imports on Windows and Linux through the
-optional `neurus_bridge_cuda` target. `SelectBackend` probes the CUDA driver
-through the platform dynamic-library primitive without linking the CUDA runtime
-into Core. A Python extension exposes the same backend-neutral API and supports
-CPU and CUDA selections plus `ExternalTensor` in every build.
+extension/handle planning (`QueryVulkanInterop`), owning external transport
+buffers and pooling (`ExternalBuffer`, `ExternalBufferPool`) with image/buffer
+copy recording and internal-buffer barriers, explicit `ExternalMemoryKind`
+views, CPU host-pointer imports, and CUDA opaque-handle imports on Windows and
+Linux through the optional `neurus_bridge_cuda` target. `SelectBackend` probes
+the CUDA driver through the platform dynamic-library primitive without linking
+the CUDA runtime into Core. A Python extension exposes the same backend-neutral
+API and supports CPU and CUDA selections plus `ExternalTensor` in every build.
 
 OS platforms and execution backends are orthogonal: `src/platforms` provides
 only OS primitives (aligned allocation, native handle preparation/closing,
@@ -29,13 +32,17 @@ files. CPU is the always-built backend in `src/backends/cpu` (device index
 `0`, compiled into Core); optional accelerator backends are independent targets,
 such as `src/backends/cuda` behind `neurus_bridge_cuda`.
 
-**Not implemented in Bridge:** Vulkan image packing, external semaphores, Metal
-imports, render-graph execution, backward through the bridge, or any neural
-executor interface. The former `NeuralExecution` executor API has been removed;
-Bridge is stateless services plus per-allocation handle ownership. The host must
-complete Vulkan writes before importing the accelerator view and complete
-accelerator work before Vulkan reads it. Neurus owns that synchronization and
-image packing.
+**Not implemented in Bridge:** external semaphores, Metal imports,
+render-graph execution, command submission or host waits, backward through the
+bridge, or any neural executor interface. Image and storage-buffer transport
+stays copy-based: there is no external `VkImage` binding or CUDA image/mipmap
+mapping. The former `NeuralExecution` executor API has been removed; Bridge is
+stateless services plus per-allocation handle and transport-buffer ownership.
+The host owns its normal Vulkan allocations, graph layout transitions and
+normal-resource barriers, command submission, host completion waits, and the
+pool drain/synchronize/clear lifecycle. The host must complete Vulkan writes before
+importing the accelerator view and complete accelerator work before Vulkan
+reads it.
 
 ## Native build (no Python, Torch or CUDA required)
 
@@ -48,8 +55,8 @@ cmake --install build/native --config Release --prefix build/install
 
 When `CUDAToolkit` is found on Windows or Linux, CMake also builds the optional
 `neurus_bridge_cuda` target (`NeurusBridge::CUDA`); Core remains CUDA-free and
-Vulkan-free. The optional Vulkan interop target uses the Vulkan C SDK headers and
-loader:
+Vulkan-free. The optional Vulkan external-transport target
+(`NeurusBridge::Vulkan`) uses the Vulkan C SDK headers and loader:
 
 ```sh
 cmake -S . -B build/vulkan -DNEURUS_BRIDGE_BUILD_VULKAN=ON
@@ -65,7 +72,7 @@ Consumers can use `add_subdirectory` or the installed package:
 find_package(NeurusBridge CONFIG REQUIRED)
 target_link_libraries(my_target PRIVATE NeurusBridge::Core)          # CPU/DLPack/services
 target_link_libraries(my_target PRIVATE NeurusBridge::CUDA)          # optional CUDA imports
-target_link_libraries(my_target PRIVATE NeurusBridge::Vulkan)        # optional interop
+target_link_libraries(my_target PRIVATE NeurusBridge::Vulkan)        # optional transport
 ```
 
 ## Python development
@@ -154,10 +161,14 @@ and foreign `dl_device`.
 - CUDA imports own a `cudaExternalMemory_t`/mapped-buffer lease and destroy it
   on the owning CUDA device. The platform native-handle primitive duplicates
   the opaque file descriptor on Linux and returns the borrowed Win32 handle on
-  Windows. Bridge's `neurus::bridge::ExternalBuffer` owns the exported native
-  handle lifetime (opaque Win32 handle on Windows, opaque POSIX file descriptor
-  on Linux); the host keeps the Vulkan allocation alive until all accelerator
-  imports, DLPack consumers and GPU work complete.
+  Windows. Bridge's `neurus::bridge::ExternalBuffer` owns the Vulkan transport
+  allocation and exported native handle lifetime: CPU selections use mapped
+  coherent host-visible transfer memory exposed as a `HostPointer` view, and
+  CUDA selections use dedicated device-local exportable transfer memory
+  exposed as an `OpaqueHandle` view (opaque Win32 handle on Windows, opaque
+  POSIX file descriptor on Linux). The host keeps buffer leases alive until all
+  accelerator imports, DLPack consumers and GPU work complete, and clears the
+  `ExternalBufferPool` only after draining frames and synchronizing imports.
 - There is no implicit synchronization against concurrent host or GPU writers.
   Callers must serialize access.
 

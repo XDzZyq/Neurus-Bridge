@@ -66,6 +66,12 @@ void checkBackendNames()
 	require(ParseBackendPreference("auto") == BackendPreference::Automatic, "auto preference");
 	require(ParseBackendPreference("cpu") == BackendPreference::CPU, "cpu preference");
 	require(ParseBackendPreference("cuda") == BackendPreference::CUDA, "cuda preference");
+	require(TryParseBackendPreference("auto") == BackendPreference::Automatic, "try auto preference");
+	require(TryParseBackendPreference("cpu") == BackendPreference::CPU, "try cpu preference");
+	require(TryParseBackendPreference("cuda") == BackendPreference::CUDA, "try cuda preference");
+	require(TryParseBackendPreference("") == BackendPreference::Automatic,
+		"try empty preference must parse as automatic");
+	require(!TryParseBackendPreference("unknown"), "try unknown preference must fail");
 	require(BackendPreferenceName(BackendPreference::Automatic) == "auto", "auto name");
 	require(BackendPreferenceName(BackendPreference::CPU) == "cpu", "cpu name");
 	require(BackendPreferenceName(BackendPreference::CUDA) == "cuda", "cuda name");
@@ -112,6 +118,38 @@ void checkBackendResolution()
 		"SelectBackend Automatic must fall back to CPU for an absent device UUID");
 	require(!SelectBackend(BackendPreference::CUDA, absent),
 		"SelectBackend CUDA must be unavailable for an absent device UUID");
+}
+
+void checkBackendSelectionValidation()
+{
+	DeviceUUID uuidA{};
+	DeviceUUID uuidB{};
+	uuidB[0] = 1;
+	const BackendSelection CPU{Backend::CPU, 0, uuidA};
+	require(CPU == CPU, "Identical backend selections must compare equal");
+	require(!(CPU != CPU), "Identical backend selections must not compare unequal");
+	require(CPU != BackendSelection{Backend::CUDA, 0, uuidA},
+		"Different backend must compare unequal");
+	require(CPU != BackendSelection{Backend::CPU, 1, uuidA},
+		"Different device index must compare unequal");
+	require(CPU != BackendSelection{Backend::CPU, 0, uuidB},
+		"Different device UUID must compare unequal");
+
+	ValidateBackendSelection(BackendSelection{Backend::CPU, 0, uuidA});
+	ValidateBackendSelection(BackendSelection{Backend::CUDA, 0, uuidA});
+	ValidateBackendSelection(BackendSelection{Backend::CUDA, 2, uuidA});
+	rejects<std::invalid_argument>([]
+	{
+		ValidateBackendSelection(BackendSelection{Backend::CPU, 1, DeviceUUID{}});
+	});
+	rejects<std::invalid_argument>([]
+	{
+		ValidateBackendSelection(BackendSelection{Backend::CUDA, -1, DeviceUUID{}});
+	});
+	rejects<std::invalid_argument>([]
+	{
+		ValidateBackendSelection(BackendSelection{static_cast<Backend>(2), 0, DeviceUUID{}});
+	});
 }
 
 void checkExternalMemoryView()
@@ -263,6 +301,34 @@ void checkImportService()
 	{
 		ImportExternalMemory(CUDA, hostView, {{2, 3}, DType::Float32});
 	});
+
+	const BackendSelection CPUInvalid{Backend::CPU, 1, uuid};
+	const BackendSelection CUDAInvalid{Backend::CUDA, -1, uuid};
+	const BackendSelection unknownBackend{static_cast<Backend>(2), 0, uuid};
+	rejects<std::invalid_argument>([&]
+	{
+		ImportExternalMemory(CPUInvalid, hostView, {{2, 3}, DType::Float32});
+	});
+	rejects<std::invalid_argument>([&]
+	{
+		ImportExternalMemory(CUDAInvalid, opaqueView, {{2, 3}, DType::Float32});
+	});
+	rejects<std::invalid_argument>([&]
+	{
+		ImportExternalMemory(unknownBackend, hostView, {{2, 3}, DType::Float32});
+	});
+	rejects<std::invalid_argument>([&]
+	{
+		Synchronize(CPUInvalid);
+	});
+	rejects<std::invalid_argument>([&]
+	{
+		Synchronize(CUDAInvalid);
+	});
+	rejects<std::invalid_argument>([&]
+	{
+		Synchronize(unknownBackend);
+	});
 }
 
 void checkUInt32DType()
@@ -327,6 +393,7 @@ int main()
 		checkLifetime();
 		checkBackendNames();
 		checkBackendResolution();
+		checkBackendSelectionValidation();
 		checkExternalMemoryView();
 		checkExternalTensorCPU();
 		checkExternalTensorLease();

@@ -16,7 +16,14 @@ matching device UUID through the platform dynamic-library primitive and resolves
 the result through `ResolveBackend`; the generic probe in `src/backends/cuda/CUDAProbe.cpp`
 dynamically loads the driver (no CUDA runtime link in Core, so it cannot shadow
 PyTorch's bundled runtime). Python `select_backend` and C++ callers share this
-service.
+service. `Backend.hpp` also exposes `TryParseBackendPreference`, the
+non-throwing parser behind `ParseBackendPreference` (`auto` or empty resolves to
+Automatic, `cpu` and `cuda` map directly, anything else yields `std::nullopt`),
+and `ValidateBackendSelection`, which accepts CPU with device index `0` and CUDA
+with a nonnegative device index and throws `std::invalid_argument` otherwise.
+`BackendSelection` has defaulted equality over backend, device index and device
+UUID. `ImportExternalMemory` and `Synchronize` validate the selection first
+before backend dispatch.
 
 `ExternalMemory.hpp` tags each `ExternalMemoryView` with an explicit
 `ExternalMemoryKind` and `allocationSize`. `OpaqueHandle` describes an exported
@@ -43,8 +50,10 @@ CUDA's generic probe lives in `src/backends/cuda/CUDAProbe.{hpp,cpp}`.
 view, spec)` and `Synchronize(selection)` used by both C++ callers and the
 Python binding. CPU imports wrap the host pointer; CUDA imports are compiled
 when the optional CUDA target is linked (its target propagates
-`NEURUS_BRIDGE_WITH_CUDA` publicly). A kind/backend mismatch is rejected
-explicitly and builds without CUDA report CUDA selection unavailable.
+`NEURUS_BRIDGE_WITH_CUDA` publicly). Both services validate the selection first
+and throw `std::invalid_argument` for invalid selections; a kind/backend
+mismatch is rejected explicitly and builds without CUDA report CUDA selection
+unavailable.
 
 `src/platforms` implements OS primitives only, selected by CMake: aligned host
 allocation (`Allocation.{hpp,cpp}`), native handle classification, CUDA handle
@@ -54,26 +63,53 @@ translation (`VulkanExternalMemory.{hpp,cpp}`). Common source has no OS
 preprocessor branches, and the platform layer contains no device backend
 algorithms. Windows and Linux report the platform Vulkan external-memory
 extension name and handle type and export or close opaque native handles from
-host-owned Vulkan memory: Windows uses `VK_KHR_external_memory_win32` with an
-opaque Win32 handle; Linux uses `VK_KHR_external_memory_fd` with an opaque POSIX
-file descriptor. macOS provides POSIX host allocation and dynamic library
-loading and explicitly reports no external-memory interop.
+Bridge-owned external transport allocations: Windows uses
+`VK_KHR_external_memory_win32` with an opaque Win32 handle; Linux uses
+`VK_KHR_external_memory_fd` with an opaque POSIX file descriptor. macOS provides
+POSIX host allocation and dynamic library loading and explicitly reports no
+external-memory interop.
 
 `neurus_bridge_vulkan` is an optional target requiring the Vulkan SDK. It uses
 the raw Vulkan C API so the core stays Vulkan-free and other consumers do not
 need a specific Vulkan-HPP version. `QueryVulkanInterop` is implemented once in
 `src/VulkanInterop.cpp` from the platform-reported extension and handle type:
 it enumerates device extensions, requires the platform extension and checks
-transfer exportability for the platform handle type. It separately probes
-storage-buffer usage (`VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT`) and sets
-`VulkanInteropPlan::storageBufferExternalMemory` only when that allocation is
-exportable, so consumers can gate zero-copy storage-buffer import without
-extending the plan; the plan still lists the required device extensions and
-handle type. `neurus::bridge::ExternalBuffer` takes the host's `VkDevice` and
-`VkDeviceMemory`, generates the backend-selected native handle lazily, owns its
-lifetime, and exposes an `OpaqueHandle` view. The host keeps the Vulkan
-allocation and submission/synchronization ownership.
+transfer exportability for the platform handle type; the plan lists the
+required device extensions and handle type without probing storage-buffer
+usage. `neurus::bridge::ExternalBuffer` is an owning transport allocation:
+CPU selections allocate mapped coherent host-visible transfer memory exposed
+as a `HostPointer` view, while CUDA selections allocate dedicated device-local
+exportable transfer memory exposed as an `OpaqueHandle` view and close the
+exported handle on destruction. Path selection, memory type selection and
+export live entirely inside `ExternalBuffer`. It records image-to-buffer,
+buffer-to-buffer and buffer-to-image copies plus the barriers for its own
+internal buffer into a caller-supplied command buffer, without submitting or
+waiting. Image copies take an `ExternalImageCopyRegion` with fields
+`{image, format, aspectMask, extent}` (defaults `VK_NULL_HANDLE`,
+`VK_FORMAT_UNDEFINED`, `VK_IMAGE_ASPECT_COLOR_BIT`, `{0, 0}`).
+`ExternalBuffer::RecordImageToBuffer` and `ExternalBuffer::RecordBufferToImage`
+validate a non-null command buffer and image, nonzero extent, a supported format
+whose exact extent × bytes-per-pixel product matches the buffer's `ByteSize()`,
+and an aspect mask matching the format: depth aspect
+(`VK_IMAGE_ASPECT_DEPTH_BIT`) for `VK_FORMAT_D32_SFLOAT` and color aspect
+(`VK_IMAGE_ASPECT_COLOR_BIT`) for color formats. Supported formats are
+`VK_FORMAT_R16G16B16A16_SFLOAT` (8 bytes per pixel),
+`VK_FORMAT_R8G8B8A8_UNORM`/`VK_FORMAT_R8G8B8A8_SRGB` (4), `VK_FORMAT_R8_UNORM`
+(1), and `VK_FORMAT_R32_UINT`/`VK_FORMAT_R32_SFLOAT`/`VK_FORMAT_D32_SFLOAT`
+(4). Each copy records one tightly packed
+`VkBufferImageCopy` (mip 0, base layer 0, one layer, zero buffer offset/row
+length/image height) for the region's extent. The caller owns image layout: the
+image must already be in `VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL` for
+`RecordImageToBuffer` and `VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL` for
+`RecordBufferToImage`; Bridge records no image barriers.
+`neurus::bridge::ExternalBufferPool` owns keyed transport entries shared through
+reference-counted leases, reuses matching key/size/selection entries with a
+monotonic generation, and retains replaced entries until `Clear()`. The host
+owns the `ExternalBufferPool` object and its clear lifecycle, ordinary
+`VkImage`/`VkBuffer` resources, graph image layout transitions and
+normal-resource barriers, command submission and host completion waits; Bridge
+owns pooled entry reuse and retirement, and the host calls `Clear()` only after
+draining frames and synchronizing accelerator imports.
 
 `neurus_bridge_cuda` is an optional Windows/Linux target built when
 `CUDAToolkit` is found, independent of the Core and Vulkan targets. It links
@@ -95,8 +131,9 @@ selection/import calls. It has no Torch C++ dependency and owns no interpreter.
 and requires an explicit `"opaque"` or `"host"` kind, rejects mismatches, and
 exposes `ExternalTensor` in every build; `synchronize()` is a no-op for CPU and
 synchronizes CUDA otherwise. Neurus owns `Pass`, `TensorSpec` and
-`PassExecutor`; Bridge owns CPU storage, backend resolution, handle
-export/lifetime and memory imports. Bridge exposes no executor interface.
+`PassExecutor`; Bridge owns CPU storage, backend resolution, external
+transport buffer allocation/export/lifetime and memory imports. Bridge exposes
+no executor interface.
 
 ## Dependency ownership
 
@@ -104,9 +141,9 @@ export/lifetime and memory imports. Bridge exposes no executor interface.
 | --- | --- |
 | NeurusBridge Core | Native storage, DLPack exports, backend resolution, generic CUDA driver probe, external-memory views, CPU host-pointer imports |
 | NeurusBridge CUDA (optional) | Generic CUDA UUID matching, opaque external-memory import lease, device synchronization |
-| NeurusBridge Vulkan (optional) | Generic Vulkan interop plan, exported buffer handle lifetime |
+| NeurusBridge Vulkan (optional) | Generic Vulkan interop plan, `ExternalBuffer`/`ExternalBufferPool` transport allocation/mapping/export, copy recording, internal-buffer barriers, pooled entry reuse/retirement |
 | Neurus-Lib | Submodule revision and selected environment pins |
-| Neurus | Interpreter/device lifecycle, neural execution, graph, Editor operations, submissions |
+| Neurus | Interpreter/device lifecycle, neural execution, graph, Editor operations, normal Vulkan resources, submissions, host waits, `ExternalBufferPool` object ownership and pool drain/sync/clear |
 
 The library does not include Neurus headers, inspect a parent `.venv`, or create
 global state. Native builds work with Python disabled. Python builds discover the
@@ -116,28 +153,32 @@ discovery. Application builds must select the same interpreter used at runtime.
 ## GPU boundary
 
 Neurus-Bridge queries the Vulkan physical device for the backend it can provide
-and returns the required device extensions, the external-memory handle type and
-storage-buffer exportability. Neurus enables those extensions, allocates
-dedicated device-local buffers with the returned handle type, and records image
-pack/unpack commands; exportable storage buffers use dedicated device-local
-`eStorageBuffer | TransferSrc | TransferDst` allocations exposed as
-`OpaqueHandle` views, while CPU host-visible storage buffers expose mapped
-`HostPointer` views with no export handle. Neurus owns the Vulkan allocations
-and submissions; Bridge owns the exported native handle and its lifetime through
-`ExternalBuffer`.
+and returns the required device extensions and the external-memory handle type.
+Neurus enables those extensions and owns its normal `VkImage` and `VkBuffer`
+resources, graph layout transitions and normal-resource barriers, command
+submission and host completion waits. Bridge owns the external transport
+buffers and their path selection: CPU selections allocate mapped coherent
+host-visible transfer buffers exposed as `HostPointer` views, while CUDA
+selections allocate dedicated device-local exportable transfer buffers exposed
+as `OpaqueHandle` views. Bridge records image-to-buffer, buffer-to-buffer and
+buffer-to-image copies into Neuru's command buffer and owns the barriers for
+its internal transport buffers. Neuru's graph sees only its normal image and
+source-buffer accesses; every image and storage-buffer neural input/output is
+copied through Bridge transport buffers, with no zero-copy SSBO or image path.
 
 Bridge matches the accelerator device by Vulkan UUID, imports each exported
 opaque handle (Win32 handle on Windows, file descriptor on Linux), presents
 backend DLPack tensors and owns the import/transfer API. CPU execution uses
-host-visible buffers exposed as `HostPointer` views and wrapped by
-`FromHostPointer` without requiring Vulkan external-memory extensions or CUDA.
-The host remains the sole Vulkan submission authority. The first GPU route uses
-host completion waits between Vulkan and the accelerator, including zero-copy
-storage-buffer inputs whose exportability is gated by
-`VulkanInteropPlan::storageBufferExternalMemory`. DLPack stream negotiation does
-not replace external semaphores; external timeline waits/signals remain future
-work. GPU resources survive Python leases and completion of all users. Failed
-model execution never enqueues an unfulfillable wait in the Vulkan queue.
+mapped host-visible transport buffers exposed as `HostPointer` views and
+wrapped by `FromHostPointer` without requiring Vulkan external-memory
+extensions or CUDA. CUDA transport requires transfer-buffer exportability
+(`externalMemory` plus a nonzero handle type); storage-buffer exportability is
+not required. The host remains the sole Vulkan submission authority. The first
+GPU route uses host completion waits between Vulkan and the accelerator. DLPack
+stream negotiation does not replace external semaphores; external timeline
+waits/signals remain future work. GPU resources survive Python leases and
+completion of all users. Failed model execution never enqueues an unfulfillable
+wait in the Vulkan queue.
 
 Metal/MPS execution and native zero-copy Metal sharing are separate future
 capabilities.
