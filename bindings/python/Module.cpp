@@ -1,18 +1,91 @@
+#include "neurus_bridge/Backend.hpp"
+#include "neurus_bridge/ExternalMemory.hpp"
+#include "neurus_bridge/ExternalTensor.hpp"
+#include "neurus_bridge/Import.hpp"
 #include "neurus_bridge/NeurusBridge.hpp"
 #ifdef NEURUS_BRIDGE_WITH_CUDA
-#include "bindings/python/CudaBuffer.hpp"
+#include "neurus_bridge/CUDA.hpp"
 #endif
 
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
 #include <array>
+#include <cstdint>
 #include <cstring>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace py = pybind11;
 using namespace neurus::bridge;
 
 namespace {
+
+constexpr int kDLPackCPUDeviceType = static_cast<int>(kDLCPU);
+constexpr int kDLPackCUDADeviceType = static_cast<int>(kDLCUDA);
+
+DeviceUUID ParseDeviceUUID(const py::bytes& uuid)
+{
+	const std::string bytes = uuid;
+	if (bytes.size() != 16)
+		throw py::value_error("Vulkan device UUID must have 16 bytes");
+	DeviceUUID value{};
+	std::memcpy(value.data(), bytes.data(), value.size());
+	return value;
+}
+
+ExternalMemoryKind ParseMemoryKind(const std::string& kind)
+{
+	if (kind == "opaque")
+		return ExternalMemoryKind::OpaqueHandle;
+	if (kind == "host")
+		return ExternalMemoryKind::HostPointer;
+	throw py::value_error("External memory kind must be 'opaque' or 'host'");
+}
+
+py::capsule ExportLegacyCapsule(DLManagedTensor* tensor)
+{
+	try
+	{
+		return py::capsule(tensor, "dltensor", [](PyObject* capsule)
+		{
+			if (PyCapsule_IsValid(capsule, "dltensor"))
+			{
+				auto* value = static_cast<DLManagedTensor*>(PyCapsule_GetPointer(capsule, "dltensor"));
+				value->deleter(value);
+			}
+		});
+	}
+	catch (...)
+	{
+		tensor->deleter(tensor);
+		throw;
+	}
+}
+
+py::capsule ExportVersionedCapsule(DLManagedTensorVersioned* tensor)
+{
+	try
+	{
+		return py::capsule(tensor, "dltensor_versioned", [](PyObject* capsule)
+		{
+			if (PyCapsule_IsValid(capsule, "dltensor_versioned"))
+			{
+				auto* value = static_cast<DLManagedTensorVersioned*>(
+					PyCapsule_GetPointer(capsule, "dltensor_versioned"));
+				value->deleter(value);
+			}
+		});
+	}
+	catch (...)
+	{
+		tensor->deleter(tensor);
+		throw;
+	}
+}
 
 py::capsule exportTensor(const TensorBuffer& buffer, py::object stream, py::object maxVersion,
 	py::object device, py::object copy)
@@ -34,61 +107,43 @@ py::capsule exportTensor(const TensorBuffer& buffer, py::object stream, py::obje
 	}
 	const auto exported = copied ? buffer.Clone() : buffer;
 	if (versioned)
-	{
-		auto* tensor = exported.ExportDLPackVersioned(copied);
-		try
-		{
-			return py::capsule(tensor, "dltensor_versioned", [](PyObject* capsule)
-			{
-				if (PyCapsule_IsValid(capsule, "dltensor_versioned"))
-				{
-					auto* value = static_cast<DLManagedTensorVersioned*>(PyCapsule_GetPointer(capsule, "dltensor_versioned"));
-					value->deleter(value);
-				}
-			});
-		}
-		catch (...)
-		{
-			tensor->deleter(tensor);
-			throw;
-		}
-	}
-	auto* tensor = exported.ExportDLPack();
-	try
-	{
-		return py::capsule(tensor, "dltensor", [](PyObject* capsule)
-		{
-			if (PyCapsule_IsValid(capsule, "dltensor"))
-			{
-				auto* value = static_cast<DLManagedTensor*>(PyCapsule_GetPointer(capsule, "dltensor"));
-				value->deleter(value);
-			}
-		});
-	}
-	catch (...)
-	{
-		tensor->deleter(tensor);
-		throw;
-	}
+		return ExportVersionedCapsule(exported.ExportDLPackVersioned(copied));
+	return ExportLegacyCapsule(exported.ExportDLPack());
 }
 
-} // namespace
+std::pair<int, int> ExternalTensorDevice(const ExternalTensor& tensor)
+{
+	if (tensor.Backend() == "cpu")
+		return {kDLPackCPUDeviceType, 0};
+	if (tensor.Backend() == "cuda")
+	{
+		if (tensor.Device() < 0)
+			throw std::runtime_error("CUDA external tensor has an invalid device index");
+		return {kDLPackCUDADeviceType, tensor.Device()};
+	}
+	throw std::runtime_error("Unsupported external tensor backend: " + tensor.Backend());
+}
 
-#ifdef NEURUS_BRIDGE_WITH_CUDA
-namespace {
-
-py::capsule exportCudaTensor(const CudaBuffer& buffer, py::object stream,
+py::capsule exportExternalTensor(const ExternalTensor& tensor, py::object stream,
 	py::object maxVersion, py::object device, py::object copy)
 {
-	if (!stream.is_none() && !py::isinstance<py::int_>(stream))
-		throw py::type_error("CUDA DLPack stream must be an integer or None");
-	if (!device.is_none() && device.cast<std::pair<int, int>>() !=
-	    std::pair<int, int>{kDLCUDA, buffer.Device()})
-		throw py::buffer_error("CUDA DLPack export cannot change devices");
+	const auto [deviceType, deviceIndex] = ExternalTensorDevice(tensor);
+	if (deviceType == kDLPackCPUDeviceType)
+	{
+		if (!stream.is_none())
+			throw py::buffer_error("CPU DLPack export requires stream=None");
+	}
+	else if (!stream.is_none() && !py::isinstance<py::int_>(stream))
+	{
+		throw py::type_error("External DLPack stream must be an integer or None");
+	}
+	if (!device.is_none() &&
+	    device.cast<std::pair<int, int>>() != std::pair<int, int>{deviceType, deviceIndex})
+		throw py::buffer_error("External DLPack export cannot change devices");
 	if (!copy.is_none() && !py::isinstance<py::bool_>(copy))
 		throw py::type_error("copy must be None, True or False");
 	if (!copy.is_none() && copy.cast<bool>())
-		throw py::buffer_error("CUDA external-memory export cannot copy");
+		throw py::buffer_error("External-memory export cannot copy");
 	bool versioned = false;
 	if (!maxVersion.is_none())
 	{
@@ -97,55 +152,28 @@ py::capsule exportCudaTensor(const CudaBuffer& buffer, py::object stream,
 			throw py::value_error("max_version must be nonnegative");
 		versioned = version.first >= 1;
 	}
-	// Vulkan completion is a host-side precondition of this import. No CUDA
-	// producer work is pending, so the consumer stream needs no extra wait.
+	// Vulkan completion is a host-side precondition of this import. No producer
+	// work is pending, so the consumer stream needs no extra wait.
 	if (versioned)
-	{
-		auto* tensor = buffer.ExportDLPackVersioned();
-		try
-		{
-			return py::capsule(tensor, "dltensor_versioned", [](PyObject* capsule)
-			{
-				if (PyCapsule_IsValid(capsule, "dltensor_versioned"))
-				{
-					auto* value = static_cast<DLManagedTensorVersioned*>(
-						PyCapsule_GetPointer(capsule, "dltensor_versioned"));
-					value->deleter(value);
-				}
-			});
-		}
-		catch (...)
-		{
-			tensor->deleter(tensor);
-			throw;
-		}
-	}
-	auto* tensor = buffer.ExportDLPack();
-	try
-	{
-		return py::capsule(tensor, "dltensor", [](PyObject* capsule)
-		{
-			if (PyCapsule_IsValid(capsule, "dltensor"))
-			{
-				auto* value = static_cast<DLManagedTensor*>(
-					PyCapsule_GetPointer(capsule, "dltensor"));
-				value->deleter(value);
-			}
-		});
-	}
-	catch (...)
-	{
-		tensor->deleter(tensor);
-		throw;
-	}
+		return ExportVersionedCapsule(tensor.ExportDLPackVersioned());
+	return ExportLegacyCapsule(tensor.ExportDLPack());
+}
+
+std::optional<BackendSelection> ResolveSelection(BackendPreference preference,
+	const DeviceUUID& deviceUUID)
+{
+#ifdef NEURUS_BRIDGE_WITH_CUDA
+	return SelectBackend(preference, deviceUUID);
+#else
+	return ResolveBackend(preference, deviceUUID, std::nullopt);
+#endif
 }
 
 } // namespace
-#endif
 
 PYBIND11_MODULE(_native, module)
 {
-	module.doc() = "NeurusBridge native storage and DLPack export; no interpreter ownership";
+	module.doc() = "NeurusBridge native storage, DLPack export and accelerator interop";
 	py::class_<TensorBuffer>(module, "TensorBuffer")
 		.def_property_readonly("shape", [](const TensorBuffer& b) { return b.Spec().shape; })
 		.def_property_readonly("dtype", [](const TensorBuffer& b) { return std::string(DTypeName(b.Spec().dtype)); })
@@ -160,32 +188,69 @@ PYBIND11_MODULE(_native, module)
 		{
 			return bridge.Allocate({std::move(shape), ParseDType(dtype)});
 		}, py::arg("shape"), py::arg("dtype") = "float32");
-#ifdef NEURUS_BRIDGE_WITH_CUDA
-	module.attr("cuda_backend") = true;
-	module.def("cuda_device_for_uuid", [](py::bytes uuid) {
-		const std::string bytes = uuid;
-		if (bytes.size() != 16) throw py::value_error("Vulkan device UUID must have 16 bytes");
-		std::array<std::uint8_t, 16> value{};
-		std::memcpy(value.data(), bytes.data(), value.size());
-		return FindCudaDevice(value);
-	});
-	py::class_<CudaBuffer>(module, "CudaBuffer")
-		.def_property_readonly("shape", [](const CudaBuffer& b) { return b.Spec().shape; })
-		.def_property_readonly("dtype", [](const CudaBuffer& b) { return std::string(DTypeName(b.Spec().dtype)); })
-		.def_property_readonly("nbytes", &CudaBuffer::ByteSize)
-		.def("__dlpack_device__", [](const CudaBuffer& b) {
-			return py::make_tuple(static_cast<int>(kDLCUDA), b.Device());
+	py::class_<ExternalTensor>(module, "ExternalTensor",
+		"A DLPack view or owned import lease for an external-memory allocation.")
+		.def_property_readonly("backend", [](const ExternalTensor& tensor) { return tensor.Backend(); })
+		.def_property_readonly("shape", [](const ExternalTensor& tensor) { return tensor.Spec().shape; })
+		.def_property_readonly("dtype", [](const ExternalTensor& tensor) { return std::string(DTypeName(tensor.Spec().dtype)); })
+		.def_property_readonly("nbytes", &ExternalTensor::ByteSize)
+		.def("__dlpack_device__", [](const ExternalTensor& tensor)
+		{
+			const auto device = ExternalTensorDevice(tensor);
+			return py::make_tuple(device.first, device.second);
 		})
-		.def("__dlpack__", &exportCudaTensor, py::arg("stream") = py::none(), py::kw_only(),
+		.def("__dlpack__", &exportExternalTensor, py::arg("stream") = py::none(), py::kw_only(),
 			py::arg("max_version") = py::none(), py::arg("dl_device") = py::none(),
 			py::arg("copy") = py::none());
-	module.def("import_cuda_memory", [](std::uintptr_t handle, std::size_t allocationSize,
-	                                  std::vector<int64_t> shape, const std::string& dtype,
-	                                  int device) {
-		return CudaBuffer(handle, allocationSize, {std::move(shape), ParseDType(dtype)}, device);
-	}, py::arg("handle"), py::arg("allocation_size"), py::arg("shape"),
-	   py::arg("dtype"), py::arg("device"));
+
+	py::class_<BackendSelection>(module, "BackendSelection",
+		"A resolved accelerator backend for a Vulkan device UUID.")
+		.def_property_readonly("name", [](const BackendSelection& selection)
+		{
+			return std::string(BackendName(selection.backend));
+		})
+		.def_property_readonly("device_index", [](const BackendSelection& selection)
+		{
+			return selection.deviceIndex;
+		})
+		.def("import_external_memory", [](const BackendSelection& selection, std::uintptr_t handle,
+			std::size_t allocationSize, std::vector<int64_t> shape, const std::string& dtype,
+			const std::string& kind) -> py::object
+		{
+			const auto memoryKind = ParseMemoryKind(kind);
+			auto spec = TensorSpec{std::move(shape), ParseDType(dtype)};
+			const ExternalMemoryView view{memoryKind, static_cast<std::uint64_t>(handle),
+				static_cast<std::uint64_t>(allocationSize)};
+			try
+			{
+				return py::cast(ImportExternalMemory(selection, view, std::move(spec)));
+			}
+			catch (const std::overflow_error& error)
+			{
+				throw py::value_error(error.what());
+			}
+		}, py::arg("handle"), py::arg("allocation_size"), py::arg("shape"), py::arg("dtype"),
+		   py::arg("kind"),
+		   "Import an external allocation as a DLPack tensor; kind is 'opaque' for CUDA or 'host' for CPU.")
+		.def("synchronize", [](const BackendSelection& selection)
+		{
+			Synchronize(selection);
+		}, "Wait for queued accelerator work before Vulkan reuses the buffers; no-op on CPU.");
+
+	module.def("select_backend", [](const std::string& preference, py::bytes uuid) -> py::object
+	{
+		const auto parsed = ParseBackendPreference(preference);
+		const auto deviceUUID = ParseDeviceUUID(uuid);
+		const auto resolved = ResolveSelection(parsed, deviceUUID);
+		if (!resolved)
+			return py::none();
+		return py::cast(*resolved);
+	}, py::arg("preference"), py::arg("uuid"),
+	   "Resolve the backend for a Vulkan device UUID, or None when a forced CUDA preference is unavailable.");
+
+#ifdef NEURUS_BRIDGE_WITH_CUDA
+	module.attr("external_memory_backend") = "cuda";
 #else
-	module.attr("cuda_backend") = false;
+	module.attr("external_memory_backend") = "cpu";
 #endif
 }

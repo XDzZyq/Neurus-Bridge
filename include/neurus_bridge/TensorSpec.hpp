@@ -9,7 +9,7 @@
 
 namespace neurus::bridge {
 
-enum class DType { Float16, Float32, Float64, BFloat16, Int32, Int64, UInt8, Bool };
+enum class DType { Float16, Float32, Float64, BFloat16, Int32, Int64, UInt8, UInt32, Bool };
 
 DType ParseDType(std::string_view name);
 std::string_view DTypeName(DType dtype);

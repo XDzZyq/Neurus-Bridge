@@ -1,8 +1,33 @@
+#include <neurus_bridge/Backend.hpp>
+#include <neurus_bridge/ExternalTensor.hpp>
 #include <neurus_bridge/NeurusBridge.hpp>
+#ifdef NEURUS_BRIDGE_CONSUMER_CUDA
+#include <neurus_bridge/CUDA.hpp>
+#endif
+
+#include <array>
+#include <cstdint>
+#include <optional>
 
 int main()
 {
-	neurus::bridge::NeurusBridge bridge;
-	const auto buffer = bridge.Allocate({{2, 3}, neurus::bridge::DType::Float32});
-	return buffer.ByteSize() == 24 ? 0 : 1;
+	using namespace neurus::bridge;
+	NeurusBridge bridge;
+	const auto buffer = bridge.Allocate({{2, 3}, DType::Float32});
+	DeviceUUID uuid{};
+	const auto selection = ResolveBackend(BackendPreference::CPU, uuid, std::nullopt);
+	const auto selected = SelectBackend(BackendPreference::CPU, uuid);
+	if (buffer.ByteSize() != 24 || !selection || selection->backend != Backend::CPU ||
+		selection->deviceIndex != 0 || !selected || selected->backend != Backend::CPU)
+		return 1;
+	std::array<float, 6> host{};
+	auto tensor = ExternalTensor::FromHostPointer(
+		reinterpret_cast<std::uintptr_t>(host.data()), sizeof(host),
+		{{2, 3}, DType::Float32});
+	if (tensor.Data() != host.data() || tensor.ByteSize() != 24)
+		return 1;
+#ifdef NEURUS_BRIDGE_CONSUMER_CUDA
+	(void)FindCUDABackend(uuid);
+#endif
+	return 0;
 }

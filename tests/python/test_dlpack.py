@@ -6,7 +6,17 @@ import numpy as np
 import pytest
 import torch
 
-from neurus_bridge import NeurusBridge
+from neurus_bridge import (
+    BackendSelection,
+    ExternalTensor,
+    NeurusBridge,
+    external_memory_backend,
+    select_backend,
+)
+
+
+def _cpu_selection():
+    return select_backend("cpu", bytes(16))
 
 
 def test_native_import_does_not_import_torch():
@@ -27,6 +37,28 @@ def test_dtype_roundtrip_and_independent_exports_share_storage(dtype):
     assert first.data_ptr() % 256 == 0
     first.fill_(1)
     assert torch.all(second == 1)
+
+
+def test_uint32_dtype_roundtrip_nbytes_and_dlpack():
+    if not hasattr(torch, "uint32"):
+        pytest.skip("torch.uint32 is unavailable")
+    buffer = NeurusBridge().allocate((2, 3), "uint32")
+    assert buffer.dtype == "uint32"
+    assert buffer.nbytes == 24
+    assert tuple(buffer.shape) == (2, 3)
+    tensor = torch.from_dlpack(buffer)
+    assert tensor.dtype == torch.uint32
+    assert tuple(tensor.shape) == (2, 3)
+
+    host = np.zeros((2, 3), dtype=np.uint32)
+    external = _cpu_selection().import_external_memory(
+        host.ctypes.data, host.nbytes, host.shape, "uint32", "host"
+    )
+    assert external.dtype == "uint32"
+    assert external.nbytes == host.nbytes
+    shared = torch.from_dlpack(external)
+    assert shared.dtype == torch.uint32
+    assert shared.data_ptr() == host.ctypes.data
 
 
 def test_consumer_keeps_storage_alive_without_bridge_or_buffer():
@@ -107,8 +139,8 @@ def test_allocation_bounds():
         bridge.allocate((1,), "complex64")
 
 
-@pytest.mark.parametrize("native_cuda", [None, False, True])
-def test_public_cuda_capability_follows_native_extension(monkeypatch, native_cuda):
+@pytest.mark.parametrize("native_backend", ["cpu", "cuda"])
+def test_public_accelerator_exports_follow_native_extension(monkeypatch, native_backend):
     import importlib.util
     from pathlib import Path
     from types import ModuleType
@@ -118,12 +150,10 @@ def test_public_cuda_capability_follows_native_extension(monkeypatch, native_cud
     native = ModuleType("neurus_bridge._native")
     native.NeurusBridge = NeurusBridge
     native.TensorBuffer = neurus_bridge.TensorBuffer
-    if native_cuda is not None:
-        native.cuda_backend = native_cuda
-    if native_cuda:
-        native.CudaBuffer = object
-        native.cuda_device_for_uuid = lambda uuid: -1
-        native.import_cuda_memory = lambda *args: None
+    native.BackendSelection = BackendSelection
+    native.ExternalTensor = object
+    native.select_backend = lambda preference, uuid: None
+    native.external_memory_backend = native_backend
     monkeypatch.setitem(sys.modules, "neurus_bridge._native", native)
 
     spec = importlib.util.spec_from_file_location(
@@ -132,7 +162,146 @@ def test_public_cuda_capability_follows_native_extension(monkeypatch, native_cud
     facade = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(facade)
 
-    assert facade.cuda_backend is (native_cuda is True)
-    assert ("CudaBuffer" in facade.__all__) is (native_cuda is True)
-    assert ("cuda_device_for_uuid" in facade.__all__) is (native_cuda is True)
-    assert ("import_cuda_memory" in facade.__all__) is (native_cuda is True)
+    assert facade.external_memory_backend == native_backend
+    assert "ExternalTensor" in facade.__all__
+    assert facade.ExternalTensor is object
+    assert facade.select_backend is native.select_backend
+
+
+def test_select_backend_prefers_explicit_cpu():
+    selection = select_backend("cpu", bytes(16))
+    assert isinstance(selection, BackendSelection)
+    assert selection.name == "cpu"
+    assert selection.device_index == 0
+    selection.synchronize()
+
+
+def test_select_backend_automatic_resolves_for_uuid():
+    selection = select_backend("auto", bytes(16))
+    assert selection is not None
+    assert selection.name in {"cpu", "cuda"}
+    if selection.name == "cpu":
+        assert selection.device_index == 0
+    selection.synchronize()
+
+
+def test_select_backend_validates_preference_and_uuid():
+    with pytest.raises(ValueError, match="preference"):
+        select_backend("metal", bytes(16))
+    with pytest.raises(ValueError, match="16 bytes"):
+        select_backend("cpu", bytes(15))
+
+
+def test_forced_cuda_returns_none_only_when_unavailable():
+    if external_memory_backend == "cpu":
+        assert select_backend("cuda", bytes(16)) is None
+    else:
+        selection = select_backend("cuda", bytes(16))
+        assert selection is None or selection.name == "cuda"
+
+
+@pytest.mark.parametrize(
+    ("numpy_dtype", "dtype_name"),
+    [
+        (np.float16, "float16"),
+        (np.float32, "float32"),
+        (np.float64, "float64"),
+        (np.int32, "int32"),
+        (np.int64, "int64"),
+        (np.uint8, "uint8"),
+        (np.bool_, "bool"),
+    ],
+)
+def test_cpu_external_memory_import_wraps_host_pointer(numpy_dtype, dtype_name):
+    host = np.arange(6).astype(numpy_dtype).reshape(2, 3)
+    selection = _cpu_selection()
+    tensor = selection.import_external_memory(
+        host.ctypes.data, host.nbytes, host.shape, dtype_name, "host"
+    )
+    assert isinstance(tensor, ExternalTensor)
+    assert tensor.backend == "cpu"
+    assert tuple(tensor.shape) == (2, 3)
+    assert tensor.dtype == dtype_name
+    assert tensor.nbytes == host.nbytes
+    assert tensor.__dlpack_device__() == (1, 0)
+    torch_tensor = torch.from_dlpack(tensor)
+    assert torch_tensor.dtype == getattr(torch, dtype_name)
+    host[...] = 1
+    torch.testing.assert_close(torch_tensor, torch.from_numpy(host.copy()))
+    torch_tensor[...] = 0
+    assert not host.any()
+
+
+def test_cpu_external_memory_import_lifetime_is_non_owning():
+    host = np.zeros((2, 3), dtype=np.float32)
+    external = _cpu_selection().import_external_memory(
+        host.ctypes.data, host.nbytes, (2, 3), "float32", "host"
+    )
+    for _ in range(50):
+        abandoned = external.__dlpack__()
+        del abandoned
+    tensor = torch.from_dlpack(external)
+    assert tensor.data_ptr() == host.ctypes.data
+    host[1, 2] = 4.0
+    assert tensor[1, 2].item() == 4.0
+    capsule = external.__dlpack__()
+    del external
+    gc.collect()
+    tensor2 = torch.from_dlpack(capsule)
+    assert tensor2.data_ptr() == host.ctypes.data
+    with pytest.raises((RuntimeError, ValueError)):
+        torch.from_dlpack(capsule)
+    del capsule, tensor, tensor2
+    gc.collect()
+    host[0, 0] = 11.0
+    assert host[0, 0] == 11.0
+
+
+def test_cpu_external_memory_versioned_export_with_numpy():
+    host = np.zeros(4, dtype=np.float32)
+    external = _cpu_selection().import_external_memory(
+        host.ctypes.data, host.nbytes, (4,), "float32", "host"
+    )
+    shared = np.from_dlpack(VersionedProducer(external))
+    host[:] = 6.0
+    np.testing.assert_array_equal(shared, [6.0] * 4)
+
+
+def test_external_export_validates_protocol_arguments():
+    host = np.zeros(2, dtype=np.float32)
+    external = _cpu_selection().import_external_memory(
+        host.ctypes.data, host.nbytes, (2,), "float32", "host"
+    )
+    with pytest.raises(BufferError, match="stream"):
+        external.__dlpack__(stream=1)
+    with pytest.raises(BufferError, match="devices"):
+        external.__dlpack__(dl_device=(2, 0))
+    with pytest.raises(BufferError, match="copy"):
+        external.__dlpack__(copy=True)
+    with pytest.raises(TypeError, match="copy"):
+        external.__dlpack__(copy="yes")
+    with pytest.raises(ValueError, match="max_version"):
+        external.__dlpack__(max_version=(-1, 0))
+    capsule = external.__dlpack__(dl_device=(1, 0))
+    del capsule
+
+
+def test_external_memory_import_validates_kind_and_bounds():
+    host = np.zeros(4, dtype=np.float32)
+    selection = _cpu_selection()
+    with pytest.raises(ValueError, match="kind"):
+        selection.import_external_memory(host.ctypes.data, host.nbytes, (4,), "float32", "opaque")
+    with pytest.raises(ValueError, match="kind"):
+        selection.import_external_memory(host.ctypes.data, host.nbytes, (4,), "float32", "unknown")
+    with pytest.raises(ValueError, match="pointer"):
+        selection.import_external_memory(0, host.nbytes, (4,), "float32", "host")
+    with pytest.raises(ValueError, match="size"):
+        selection.import_external_memory(host.ctypes.data, 0, (4,), "float32", "host")
+    with pytest.raises(ValueError, match="smaller"):
+        selection.import_external_memory(host.ctypes.data, host.nbytes - 1, (4,), "float32", "host")
+    with pytest.raises(ValueError, match="dtype"):
+        selection.import_external_memory(host.ctypes.data, host.nbytes, (4,), "complex64", "host")
+    with pytest.raises(ValueError, match="nonnegative"):
+        selection.import_external_memory(host.ctypes.data, host.nbytes, (-1,), "float32", "host")
+    with pytest.raises(ValueError):
+        selection.import_external_memory(host.ctypes.data, 1 << 62, (2**62, 4), "float32", "host")
