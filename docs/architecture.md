@@ -16,7 +16,14 @@ matching device UUID through the platform dynamic-library primitive and resolves
 the result through `ResolveBackend`; the generic probe in `src/backends/cuda/CUDAProbe.cpp`
 dynamically loads the driver (no CUDA runtime link in Core, so it cannot shadow
 PyTorch's bundled runtime). Python `select_backend` and C++ callers share this
-service.
+service. `Backend.hpp` also exposes `TryParseBackendPreference`, the
+non-throwing parser behind `ParseBackendPreference` (`auto` or empty resolves to
+Automatic, `cpu` and `cuda` map directly, anything else yields `std::nullopt`),
+and `ValidateBackendSelection`, which accepts CPU with device index `0` and CUDA
+with a nonnegative device index and throws `std::invalid_argument` otherwise.
+`BackendSelection` has defaulted equality over backend, device index and device
+UUID. `ImportExternalMemory` and `Synchronize` validate the selection first
+before backend dispatch.
 
 `ExternalMemory.hpp` tags each `ExternalMemoryView` with an explicit
 `ExternalMemoryKind` and `allocationSize`. `OpaqueHandle` describes an exported
@@ -43,8 +50,10 @@ CUDA's generic probe lives in `src/backends/cuda/CUDAProbe.{hpp,cpp}`.
 view, spec)` and `Synchronize(selection)` used by both C++ callers and the
 Python binding. CPU imports wrap the host pointer; CUDA imports are compiled
 when the optional CUDA target is linked (its target propagates
-`NEURUS_BRIDGE_WITH_CUDA` publicly). A kind/backend mismatch is rejected
-explicitly and builds without CUDA report CUDA selection unavailable.
+`NEURUS_BRIDGE_WITH_CUDA` publicly). Both services validate the selection first
+and throw `std::invalid_argument` for invalid selections; a kind/backend
+mismatch is rejected explicitly and builds without CUDA report CUDA selection
+unavailable.
 
 `src/platforms` implements OS primitives only, selected by CMake: aligned host
 allocation (`Allocation.{hpp,cpp}`), native handle classification, CUDA handle

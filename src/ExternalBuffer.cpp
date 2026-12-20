@@ -175,7 +175,7 @@ ExternalBuffer::ExternalBuffer(VkDevice device, VkPhysicalDevice physicalDevice,
 		throw std::invalid_argument("External buffer requires a nonzero byte size");
 	if (!m_generation)
 		throw std::invalid_argument("External buffer requires a nonzero generation");
-	detail::ValidateBackendSelection(m_selection);
+	ValidateBackendSelection(m_selection);
 
 	const bool cudaPath = m_selection.backend == Backend::CUDA;
 	VkExternalMemoryHandleTypeFlagBits handleType = detail::kNoExternalHandleType;

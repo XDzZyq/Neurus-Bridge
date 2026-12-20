@@ -24,6 +24,14 @@ int main()
 	if (buffer.ByteSize() != 24 || !selection || selection->backend != Backend::CPU ||
 		selection->deviceIndex != 0 || !selected || selected->backend != Backend::CPU)
 		return 1;
+	const auto preference = TryParseBackendPreference("cpu");
+	if (!preference || *preference != BackendPreference::CPU ||
+		TryParseBackendPreference("unknown").has_value())
+		return 1;
+	const BackendSelection expectedCPU{Backend::CPU, 0, uuid};
+	ValidateBackendSelection(expectedCPU);
+	if (!selection || !(*selection == expectedCPU))
+		return 1;
 	std::array<float, 6> host{};
 	auto tensor = ExternalTensor::FromHostPointer(
 		reinterpret_cast<std::uintptr_t>(host.data()), sizeof(host),
