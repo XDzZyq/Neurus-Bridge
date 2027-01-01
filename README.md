@@ -1,5 +1,7 @@
 # NeurusBridge
 
+![NeurusBridge overview](docs/neurus_bridge.png)
+
 Independent tensor-storage and Vulkan/accelerator interoperability for neural
 rendering. It provides a C++20 CPU buffer library, zero-copy DLPack exports,
 stateless backend-selection and Vulkan interop-planning services, an optional
