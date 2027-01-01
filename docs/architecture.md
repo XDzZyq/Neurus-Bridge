@@ -1,5 +1,41 @@
 # Architecture and boundaries
 
+## Current scope
+
+**Implemented:** aligned CPU buffers, checked tensor metadata, owned DLPack
+leases (legacy and versioned), stateless backend selection (`SelectBackend`,
+pure `ResolveBackend` and Python `select_backend`), Vulkan external-memory
+extension/handle planning (`QueryVulkanInterop`), owning external transport
+buffers and pooling (`ExternalBuffer`, `ExternalBufferPool`) with image/buffer
+copy recording and internal-buffer barriers, explicit `ExternalMemoryKind`
+views, CPU host-pointer imports, and CUDA opaque-handle imports on Windows and
+Linux through the optional `neurus_bridge_cuda` target. `SelectBackend` probes
+the CUDA driver through the platform dynamic-library primitive without linking
+the CUDA runtime into Core. A Python extension exposes the same backend-neutral
+API and supports CPU and CUDA selections plus `ExternalTensor` in every build.
+
+OS platforms and execution backends are orthogonal: `src/platforms` provides
+only OS primitives (aligned allocation, native handle preparation/closing,
+dynamic library loading, Vulkan handle translation), while generic backend code
+lives in `src/backends/` with no OS preprocessor branches and no per-OS backend
+files. CPU is the always-built backend in `src/backends/cpu` (device index
+`0`, compiled into Core); optional accelerator backends are independent targets,
+such as `src/backends/cuda` behind `neurus_bridge_cuda`.
+
+**Not implemented in Bridge:** external semaphores, Metal imports,
+render-graph execution, command submission or host waits, backward through the
+bridge, or any neural executor interface. Image and storage-buffer transport
+stays copy-based: there is no external `VkImage` binding or CUDA image/mipmap
+mapping. The former `NeuralExecution` executor API has been removed; Bridge is
+stateless services plus per-allocation handle and transport-buffer ownership.
+The host owns its normal Vulkan allocations, graph layout transitions and
+normal-resource barriers, command submission, host completion waits, and the
+pool drain/synchronize/clear lifecycle. The host must complete Vulkan writes before
+importing the accelerator view and complete accelerator work before Vulkan
+reads it.
+
+## Core boundaries
+
 The core library owns allocations, reference-counted storage leases and
 stateless backend resolution. DLPack exports retain a lease until their native
 deleter is called. The deleter never calls Python. Exported shape/stride arrays
@@ -135,6 +171,33 @@ synchronizes CUDA otherwise. Neurus owns `Pass`, `TensorSpec` and
 transport buffer allocation/export/lifetime and memory imports. Bridge exposes
 no executor interface.
 
+## Ownership and copies
+
+- Each DLPack export has independent metadata and retains the allocation lease.
+- Repeated exports share writable storage. A retained input view is not a snapshot.
+- Capsules are single-consumption objects; request a fresh export each time.
+- `copy=True` exports independent CPU storage for `TensorBuffer`. External-memory
+  exports cannot copy; cross-device exports are rejected.
+- Exporting buffers to Torch does not copy. A consumer chooses when and where
+  to copy model outputs.
+- CPU `ExternalTensor::FromHostPointer` validates a nonzero pointer, a nonzero
+  allocation size no smaller than the contiguous tensor byte size (with overflow
+  checks), and wraps the host pointer without taking ownership. Its deleter
+  releases only the wrapper/lease, never the host memory.
+- CUDA imports own a `cudaExternalMemory_t`/mapped-buffer lease and destroy it
+  on the owning CUDA device. The platform native-handle primitive duplicates
+  the opaque file descriptor on Linux and returns the borrowed Win32 handle on
+  Windows. Bridge's `neurus::bridge::ExternalBuffer` owns the Vulkan transport
+  allocation and exported native handle lifetime: CPU selections use mapped
+  coherent host-visible transfer memory exposed as a `HostPointer` view, and
+  CUDA selections use dedicated device-local exportable transfer memory
+  exposed as an `OpaqueHandle` view (opaque Win32 handle on Windows, opaque
+  POSIX file descriptor on Linux). The host keeps buffer leases alive until all
+  accelerator imports, DLPack consumers and GPU work complete, and clears the
+  `ExternalBufferPool` only after draining frames and synchronizing imports.
+- There is no implicit synchronization against concurrent host or GPU writers.
+  Callers must serialize access.
+
 ## Dependency ownership
 
 | Component | Owns |
@@ -182,3 +245,7 @@ wait in the Vulkan queue.
 
 Metal/MPS execution and native zero-copy Metal sharing are separate future
 capabilities.
+
+See [build and Python development](build.md), [Python API](python.md),
+[roadmap](roadmap.md), and the
+[vendored DLPack provenance](../third_party/dlpack/README.md).
