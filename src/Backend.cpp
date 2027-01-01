@@ -9,7 +9,7 @@
 namespace neurus::bridge
 {
 
-BackendPreference ParseBackendPreference(std::string_view value)
+std::optional<BackendPreference> TryParseBackendPreference(std::string_view value)
 {
 	if (value == "auto" || value.empty())
 		return BackendPreference::Automatic;
@@ -17,6 +17,13 @@ BackendPreference ParseBackendPreference(std::string_view value)
 		return BackendPreference::CPU;
 	if (value == "cuda")
 		return BackendPreference::CUDA;
+	return std::nullopt;
+}
+
+BackendPreference ParseBackendPreference(std::string_view value)
+{
+	if (const auto preference = TryParseBackendPreference(value))
+		return *preference;
 	throw std::invalid_argument("Unknown neural backend preference: " + std::string(value));
 }
 
@@ -48,6 +55,22 @@ std::string_view BackendName(Backend backend)
 	case Backend::CUDA: return "cuda";
 	}
 	throw std::invalid_argument("Unknown neural backend");
+}
+
+void ValidateBackendSelection(const BackendSelection& selection)
+{
+	switch (selection.backend)
+	{
+	case Backend::CPU:
+		if (selection.deviceIndex != 0)
+			throw std::invalid_argument("CPU backend selection requires device index 0");
+		return;
+	case Backend::CUDA:
+		if (selection.deviceIndex < 0)
+			throw std::invalid_argument("CUDA backend selection requires a nonnegative device index");
+		return;
+	}
+	throw std::invalid_argument("Unknown backend selection");
 }
 
 std::optional<BackendSelection> ResolveBackend(BackendPreference preference,

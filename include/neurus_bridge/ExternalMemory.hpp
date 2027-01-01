@@ -14,7 +14,8 @@ enum class ExternalMemoryKind
 	HostPointer,
 };
 
-/// Vulkan-free view of a host-owned external-memory allocation and its handle.
+/// Vulkan-free view of a Bridge- or host-owned external-memory allocation and
+/// its handle.
 struct ExternalMemoryView
 {
 	ExternalMemoryKind kind = ExternalMemoryKind::OpaqueHandle;

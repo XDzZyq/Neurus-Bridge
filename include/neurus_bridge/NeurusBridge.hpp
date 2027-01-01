@@ -5,7 +5,8 @@
 namespace neurus::bridge {
 
 /// Independent CPU-storage entry point. Does not initialize Python or a GPU.
-/// Vulkan image conversion and accelerator backends are not implemented yet.
+/// Vulkan external transport and accelerator backends live in the optional
+/// NeurusBridge::Vulkan and NeurusBridge::CUDA targets.
 class NeurusBridge
 {
 public:
