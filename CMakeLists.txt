@@ -71,7 +71,7 @@ if(NEURUS_BRIDGE_BUILD_VULKAN)
 	)
 	target_link_libraries(neurus_bridge_vulkan PUBLIC NeurusBridge::Core Vulkan::Vulkan)
 	if(WIN32)
-		target_compile_definitions(neurus_bridge_vulkan PRIVATE VK_USE_PLATFORM_WIN32_KHR)
+		target_compile_definitions(neurus_bridge_vulkan PRIVATE VK_USE_PLATFORM_WIN32_KHR NOMINMAX)
 	endif()
 	install(TARGETS neurus_bridge_vulkan EXPORT NeurusBridgeTargets
 		ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
