@@ -75,7 +75,7 @@ std::uint32_t BytesPerPixel(VkFormat format)
 }
 
 void ValidateImageCopyRegion(VkCommandBuffer commandBuffer,
-	const ExternalImageCopyRegion& region, std::uint64_t byteSize)
+	const ExternalImageCopyRegion& region, std::uint64_t byteSize, std::uint64_t offset)
 {
 	if (!commandBuffer)
 		throw std::invalid_argument("External buffer copy requires a command buffer");
@@ -86,6 +86,8 @@ void ValidateImageCopyRegion(VkCommandBuffer commandBuffer,
 	const std::uint32_t bytesPerPixel = BytesPerPixel(region.format);
 	if (!bytesPerPixel)
 		throw std::invalid_argument("Unsupported image format for external buffer copy");
+	if (offset % bytesPerPixel != 0)
+		throw std::invalid_argument("External buffer image copy offset must align to the format texel size");
 	const VkImageAspectFlags expectedAspect = region.format == VK_FORMAT_D32_SFLOAT
 		? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
 	if (region.aspectMask != expectedAspect)
@@ -437,7 +439,7 @@ void ExternalBuffer::RecordImageToBuffer(VkCommandBuffer commandBuffer,
 {
 	if (!m_buffer)
 		throw std::invalid_argument("External buffer is not allocated");
-	ValidateImageCopyRegion(commandBuffer, source, m_byteSize);
+	ValidateImageCopyRegion(commandBuffer, source, m_byteSize, m_offset);
 	RecordBeforeBufferWrite(commandBuffer, m_buffer);
 	const VkBufferImageCopy copy = MakeBufferImageCopy(source, m_offset);
 	vkCmdCopyImageToBuffer(commandBuffer, source.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -450,7 +452,7 @@ void ExternalBuffer::RecordBufferToImage(VkCommandBuffer commandBuffer,
 {
 	if (!m_buffer)
 		throw std::invalid_argument("External buffer is not allocated");
-	ValidateImageCopyRegion(commandBuffer, destination, m_byteSize);
+	ValidateImageCopyRegion(commandBuffer, destination, m_byteSize, m_offset);
 	RecordBeforeBufferRead(commandBuffer, m_buffer);
 	const VkBufferImageCopy copy = MakeBufferImageCopy(destination, m_offset);
 	vkCmdCopyBufferToImage(commandBuffer, m_buffer, destination.image,

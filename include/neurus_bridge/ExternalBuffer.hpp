@@ -59,6 +59,8 @@ public:
 	                          VkDeviceSize byteCount);
 
 private:
+	// Test-only access for independent raw Vulkan full-range readback.
+	friend struct ExternalBufferTestAccess;
 	VkDevice m_device = VK_NULL_HANDLE;
 	VkBuffer m_buffer = VK_NULL_HANDLE;
 	VkDeviceMemory m_memory = VK_NULL_HANDLE;

@@ -18,6 +18,14 @@
 
 using namespace neurus::bridge;
 
+namespace neurus::bridge
+{
+struct ExternalBufferTestAccess
+{
+	static VkBuffer Buffer(const ExternalBuffer& buffer) { return buffer.m_buffer; }
+};
+}
+
 namespace {
 
 constexpr std::uint32_t kInvalidIndex = std::numeric_limits<std::uint32_t>::max();
@@ -1096,13 +1104,35 @@ void checkMetalImport(TestContext& context)
 		buffer.ByteSize() == 512, "Imported Metal view metadata mismatch");
 	TestBuffer upload = CreateHostVisibleBuffer(context, 4096, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
 	TestBuffer readback = CreateHostVisibleBuffer(context, 4096, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-	ExternalBuffer full(context.device, context.physicalDevice, selection, view, 4096, 3);
 	std::memset(upload.mapped, 0x33, 4096);
 	VkCommandBuffer commandBuffer = context.BeginOneTimeCommandBuffer();
 	RecordTestBufferBarrier(commandBuffer, upload.buffer, VK_PIPELINE_STAGE_HOST_BIT,
 		VK_ACCESS_HOST_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-	full.RecordBufferToBuffer(commandBuffer, upload.buffer, 0, 4096);
+	// Raw Vulkan commands operate on the full imported VkBuffer, not the Bridge view.
+	VkBufferCopy initializeCopy{};
+	initializeCopy.size = 4096;
+	vkCmdCopyBuffer(commandBuffer, upload.buffer, ExternalBufferTestAccess::Buffer(buffer),
+		1, &initializeCopy);
 	context.SubmitAndWait(commandBuffer);
+	auto readFullRange = [&]
+	{
+		VkCommandBuffer readCommand = context.BeginOneTimeCommandBuffer();
+		RecordTestBufferBarrier(readCommand, ExternalBufferTestAccess::Buffer(buffer),
+			VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
+			VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+		VkBufferCopy readCopy{};
+		readCopy.size = 4096;
+		vkCmdCopyBuffer(readCommand, ExternalBufferTestAccess::Buffer(buffer),
+			readback.buffer, 1, &readCopy);
+		RecordTestBufferBarrier(readCommand, readback.buffer,
+			VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+			VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+		context.SubmitAndWait(readCommand);
+	};
+	readFullRange();
+	const auto* fullBytes = static_cast<const std::uint8_t*>(readback.mapped);
+	for (std::uint64_t i = 0; i < 4096; ++i)
+		require(fullBytes[i] == 0x33, "Full imported Metal allocation was not initialized");
 	std::memset(upload.mapped, 0x7B, 4096);
 	commandBuffer = context.BeginOneTimeCommandBuffer();
 	RecordTestBufferBarrier(commandBuffer, upload.buffer, VK_PIPELINE_STAGE_HOST_BIT,
@@ -1112,6 +1142,12 @@ void checkMetalImport(TestContext& context)
 	{
 		buffer.RecordBufferToBuffer(commandBuffer, upload.buffer, 0, 513);
 	});
+	context.SubmitAndWait(commandBuffer);
+	readFullRange();
+	for (std::uint64_t i = 0; i < 4096; ++i)
+		require(fullBytes[i] == (i >= 256 && i < 768 ? 0x7B : 0x33),
+			"Metal buffer copy changed bytes outside its offset view");
+	commandBuffer = context.BeginOneTimeCommandBuffer();
 	// Exercise image copies through the imported view using its own offset.
 	TestImage image = CreateTestImage(context, VK_FORMAT_R8_UNORM, {512, 1});
 	ExternalImageCopyRegion region{image.image, VK_FORMAT_R8_UNORM,
@@ -1168,6 +1204,30 @@ void checkMetalImport(TestContext& context)
 	context.SubmitAndWait(commandBuffer);
 	for (std::uint64_t i = 0; i < 512; ++i)
 		require(bytes[i] == 0x69, "Imported Metal image copy missed its view offset");
+	readFullRange();
+	for (std::uint64_t i = 0; i < 4096; ++i)
+		require(fullBytes[i] == (i >= 256 && i < 768 ? 0x69 : 0x33),
+			"Metal image copy changed bytes outside its offset view");
+	ExternalMemoryView unaligned = view;
+	unaligned.offset = 1;
+	ExternalBuffer byteAddressable(context.device, context.physicalDevice, selection,
+		unaligned, 512, 4);
+	commandBuffer = context.BeginOneTimeCommandBuffer();
+	byteAddressable.RecordBufferToBuffer(commandBuffer, upload.buffer, 0, 512);
+	context.SubmitAndWait(commandBuffer);
+	TestImage rgba = CreateTestImage(context, VK_FORMAT_R8G8B8A8_UNORM, {128, 1});
+	ExternalImageCopyRegion rgbaRegion{rgba.image, VK_FORMAT_R8G8B8A8_UNORM,
+		VK_IMAGE_ASPECT_COLOR_BIT, {128, 1}};
+	commandBuffer = context.BeginOneTimeCommandBuffer();
+	rejects<std::invalid_argument>([&]
+	{
+		byteAddressable.RecordBufferToImage(commandBuffer, rgbaRegion);
+	});
+	rejects<std::invalid_argument>([&]
+	{
+		byteAddressable.RecordImageToBuffer(commandBuffer, rgbaRegion);
+	});
+	context.SubmitAndWait(commandBuffer);
 #else
 	(void)context;
 #endif
