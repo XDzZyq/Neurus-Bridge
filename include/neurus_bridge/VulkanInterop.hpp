@@ -19,6 +19,7 @@ struct VulkanInteropPlan
 {
 	Backend backend = Backend::CPU;
 	bool externalMemory = false;
+	bool externalImport = false;
 	std::vector<std::string> deviceExtensions;
 	VkExternalMemoryHandleTypeFlagBits externalHandleType = {};
 };

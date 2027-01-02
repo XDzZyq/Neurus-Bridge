@@ -1017,13 +1017,19 @@ void WriteMappedLease(const std::shared_ptr<ExternalBuffer>& buffer, std::uint8_
 void checkPoolSupport(TestContext& context)
 {
 	const VulkanInteropPlan plan = QueryVulkanInterop(context.physicalDevice);
-	const bool expectsCUDA = plan.externalMemory &&
+	const bool hasTransferExport = plan.externalMemory &&
 		plan.externalHandleType != static_cast<VkExternalMemoryHandleTypeFlagBits>(0);
 	ExternalBufferPool pool(context.device, context.physicalDevice);
 	require(pool.Supports(BackendSelection{Backend::CPU, 0, DeviceUUID{}}),
 		"CPU selection must be supported by the external buffer pool");
-	require(pool.Supports(BackendSelection{Backend::CUDA, 0, DeviceUUID{}}) == expectsCUDA,
-		"CUDA support must match external-memory export capability");
+	require(pool.Supports(BackendSelection{Backend::CUDA, 0, DeviceUUID{}}) ==
+		(hasTransferExport && plan.backend == Backend::CUDA),
+		"CUDA support must match CUDA external-memory export capability");
+	require(pool.Supports(BackendSelection{Backend::Metal, 0, DeviceUUID{}}) ==
+		(hasTransferExport && plan.backend == Backend::Metal),
+		"Metal support must match Metal external-memory export capability");
+	require(!pool.Supports(BackendSelection{Backend::Metal, -1, DeviceUUID{}}),
+		"Metal selection with negative device index must be unsupported");
 	require(!pool.Supports(BackendSelection{Backend::CPU, 1, DeviceUUID{}}),
 		"CPU selection with nonzero device index must be unsupported");
 	require(!pool.Supports(BackendSelection{Backend::CUDA, -1, DeviceUUID{}}),
@@ -1176,7 +1182,7 @@ void checkPoolInvalidAndUnsupported(TestContext& context)
 	});
 
 	const VulkanInteropPlan plan = QueryVulkanInterop(context.physicalDevice);
-	const bool supportsCUDA = plan.externalMemory &&
+	const bool supportsCUDA = plan.backend == Backend::CUDA && plan.externalMemory &&
 		plan.externalHandleType != static_cast<VkExternalMemoryHandleTypeFlagBits>(0);
 	const BackendSelection CUDASelection{Backend::CUDA, 0, DeviceUUID{}};
 	if (!supportsCUDA)
