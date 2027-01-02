@@ -8,11 +8,12 @@ pure `ResolveBackend` and Python `select_backend`), Vulkan external-memory
 extension/handle planning (`QueryVulkanInterop`), owning external transport
 buffers and pooling (`ExternalBuffer`, `ExternalBufferPool`) with image/buffer
 copy recording and internal-buffer barriers, explicit `ExternalMemoryKind`
-views, CPU host-pointer imports, and CUDA opaque-handle imports on Windows and
-Linux through the optional `neurus_bridge_cuda` target. `SelectBackend` probes
+views, CPU host-pointer imports, CUDA opaque-handle imports on Windows and
+Linux through the optional `neurus_bridge_cuda` target, and Metal MTLBuffer
+imports on macOS through `neurus_bridge_metal`. `SelectBackend` probes
 the CUDA driver through the platform dynamic-library primitive without linking
 the CUDA runtime into Core. A Python extension exposes the same backend-neutral
-API and supports CPU and CUDA selections plus `ExternalTensor` in every build.
+API and supports CPU, CUDA and Metal selections plus `ExternalTensor` in every build.
 
 OS platforms and execution backends are orthogonal: `src/platforms` provides
 only OS primitives (aligned allocation, native handle preparation/closing,
@@ -22,7 +23,7 @@ files. CPU is the always-built backend in `src/backends/cpu` (device index
 `0`, compiled into Core); optional accelerator backends are independent targets,
 such as `src/backends/cuda` behind `neurus_bridge_cuda`.
 
-**Not implemented in Bridge:** external semaphores, Metal imports,
+**Not implemented in Bridge:** external semaphores, external `VkImage` binding,
 render-graph execution, command submission or host waits, backward through the
 bridge, or any neural executor interface. Image and storage-buffer transport
 stays copy-based: there is no external `VkImage` binding or CUDA image/mipmap
@@ -42,7 +43,8 @@ deleter is called. The deleter never calls Python. Exported shape/stride arrays
 are owned by each export. Consumers must follow DLPack's exactly-once deletion
 and capsule-renaming contracts.
 
-`Backend.hpp` defines `DeviceUUID`, `Backend`, `BackendPreference` and
+`Backend.hpp` defines `DeviceUUID`, `VulkanDeviceIdentity` (UUID, LUID and
+`luidValid`), `Backend`, `BackendPreference` and
 `BackendSelection` (`deviceIndex = 0` for CPU). `ResolveBackend` is a pure
 selection service: CPU preference resolves to CPU, Automatic resolves to the
 supplied CUDA selection when present and CPU otherwise, and forced CUDA resolves
@@ -62,7 +64,8 @@ UUID. `ImportExternalMemory` and `Synchronize` validate the selection first
 before backend dispatch.
 
 `ExternalMemory.hpp` tags each `ExternalMemoryView` with an explicit
-`ExternalMemoryKind` and `allocationSize`. `OpaqueHandle` describes an exported
+`ExternalMemoryKind`, `allocationSize` and `offset`. `MetalBuffer` describes a
+borrowed MTLBuffer pointer with a byte offset; `OpaqueHandle` describes an exported
 accelerator OS handle (CUDA opaque fd or Win32 handle); `HostPointer` describes
 mapped host-visible memory passed as a raw address. Imports validate the kind
 against the selected backend, so a mismatched kind fails explicitly rather than
@@ -102,8 +105,8 @@ extension name and handle type and export or close opaque native handles from
 Bridge-owned external transport allocations: Windows uses
 `VK_KHR_external_memory_win32` with an opaque Win32 handle; Linux uses
 `VK_KHR_external_memory_fd` with an opaque POSIX file descriptor. macOS provides
-POSIX host allocation and dynamic library loading and explicitly reports no
-external-memory interop.
+POSIX host allocation, dynamic library loading, Metal buffer primitives and
+`VK_EXT_external_memory_metal` MTLBuffer handle translation.
 
 `neurus_bridge_vulkan` is an optional target requiring the Vulkan SDK. It uses
 the raw Vulkan C API so the core stays Vulkan-free and other consumers do not
@@ -234,7 +237,19 @@ opaque handle (Win32 handle on Windows, file descriptor on Linux), presents
 backend DLPack tensors and owns the import/transfer API. CPU execution uses
 mapped host-visible transport buffers exposed as `HostPointer` views and
 wrapped by `FromHostPointer` without requiring Vulkan external-memory
-extensions or CUDA. CUDA transport requires transfer-buffer exportability
+extensions or CUDA. Metal transport requires MoltenVK's
+`VK_EXT_external_memory_metal` MTLBuffer export/import capability; the macOS
+platform reports `Backend::Metal` and provides MTLBuffer retain/release, device
+registry IDs and Vulkan handle translation. Metal selection matches the Vulkan
+LUID to a Metal registry ID only when `luidValid`; CUDA matches UUID.
+The Metal DLPack path exports `kDLMetal` with a byte offset and retains the
+MTLBuffer through its consumer lease. For the reverse path, an MPS-owned
+MTLBuffer can be imported into a Vulkan transport buffer with an offset for
+copy recording. The host waits for Vulkan before MPS access and calls
+`torch.mps.synchronize()` before Vulkan access; `Synchronize(Metal)` explicitly
+throws rather than pretending to synchronize MPS.
+
+CUDA transport requires transfer-buffer exportability
 (`externalMemory` plus a nonzero handle type); storage-buffer exportability is
 not required. The host remains the sole Vulkan submission authority. The first
 GPU route uses host completion waits between Vulkan and the accelerator. DLPack
@@ -243,8 +258,12 @@ waits/signals remain future work. GPU resources survive Python leases and
 completion of all users. Failed model execution never enqueues an unfulfillable
 wait in the Vulkan queue.
 
-Metal/MPS execution and native zero-copy Metal sharing are separate future
-capabilities.
+**Metal visibility caveat:** the native macOS round-trip test currently detects
+that MoltenVK Vulkan transfers do not become visible in exported MTLBuffer
+contents, and Metal writes do not become visible to Vulkan imports, even after
+queue idle. Do not rely on zero-copy Metal/Vulkan data interchange until this
+failure is resolved; metadata, selection and import APIs are available but
+cross-API data sharing is not verified on this SDK/hardware.
 
 See [build and Python development](build.md), [Python API](python.md),
 [roadmap](roadmap.md), and the

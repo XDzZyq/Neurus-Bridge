@@ -22,12 +22,38 @@ cmake --build build/vulkan --config Release
 On Linux with the LunarG SDK layout, `VULKAN_SDK/lib/VulkanLoader/lib/libvulkan.so`
 is used when `FindVulkan` cannot locate the loader itself.
 
+On macOS, `NeurusBridge::Metal` is built independently of Vulkan and links the
+Metal framework; Core remains Vulkan/Torch-free. With Vulkan enabled,
+`NeurusBridge::Vulkan` requires a Vulkan SDK and a MoltenVK ICD exposing
+`VK_EXT_external_memory_metal` and exportable/importable MTLBuffer transfer
+memory. For example:
+
+```sh
+export VULKAN_SDK=/path/to/VulkanSDK/macOS
+cmake -S . -B build/native -DNEURUS_BRIDGE_BUILD_VULKAN=ON -DNEURUS_BRIDGE_BUILD_PYTHON=OFF
+cmake --build build/native
+VK_ICD_FILENAMES="$VULKAN_SDK/share/vulkan/icd.d/MoltenVK_icd.json" \
+  ctest --test-dir build/native --output-on-failure
+cmake --install build/native --prefix build/install
+cmake -S tests/cmake_consumer -B build/consumer \
+  -DCMAKE_PREFIX_PATH="$PWD/build/install"
+cmake --build build/consumer
+ctest --test-dir build/consumer --output-on-failure
+```
+
+**Current MoltenVK caveat:** the `bridge_metal_interop` test fails on the tested
+Apple M1/Vulkan SDK because GPU writes to exported memory and Metal writes to
+imported memory are not visible across the API boundary despite queue waits.
+Do not treat a successful build or extension enumeration as evidence of usable
+zero-copy Metal sharing.
+
 Consumers can use `add_subdirectory` or the installed package:
 
 ```cmake
 find_package(NeurusBridge CONFIG REQUIRED)
 target_link_libraries(my_target PRIVATE NeurusBridge::Core)          # CPU/DLPack/services
 target_link_libraries(my_target PRIVATE NeurusBridge::CUDA)          # optional CUDA imports
+target_link_libraries(my_target PRIVATE NeurusBridge::Metal)         # Apple Metal imports
 target_link_libraries(my_target PRIVATE NeurusBridge::Vulkan)        # optional transport
 ```
 

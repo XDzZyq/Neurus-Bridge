@@ -22,9 +22,12 @@ std::uint32_t SelectMemoryType(VkPhysicalDevice physicalDevice, std::uint32_t ty
 	{
 		if ((typeBits & (1u << index)) == 0)
 			continue;
-		if (properties.memoryTypes[index].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+		if ((properties.memoryTypes[index].propertyFlags &
+			(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) ==
+			(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
 			return index;
-		if (fallback == invalid)
+		if ((properties.memoryTypes[index].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) &&
+			fallback == invalid)
 			fallback = index;
 	}
 	if (fallback == invalid)

@@ -122,6 +122,12 @@ if(NEURUS_BRIDGE_BUILD_TESTS)
 		target_link_libraries(neurus_bridge_vulkan_buffer_test PRIVATE NeurusBridge::Vulkan)
 		add_test(NAME bridge_vulkan_buffer COMMAND neurus_bridge_vulkan_buffer_test)
 	endif()
+	if(APPLE AND TARGET neurus_bridge_metal AND NEURUS_BRIDGE_BUILD_VULKAN)
+		add_executable(neurus_bridge_metal_interop_test tests/native/TestMetalInterop.mm)
+		target_link_libraries(neurus_bridge_metal_interop_test PRIVATE
+			NeurusBridge::Metal NeurusBridge::Vulkan "-framework Metal")
+		add_test(NAME bridge_metal_interop COMMAND neurus_bridge_metal_interop_test)
+	endif()
 endif()
 
 install(TARGETS neurus_bridge_core EXPORT NeurusBridgeTargets

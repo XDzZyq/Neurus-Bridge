@@ -23,12 +23,18 @@
    barriers, command submission and host waits; Bridge owns external transport
    allocations, copy commands, internal-buffer barriers and pooling. Host waits
    serialize Vulkan and CUDA.
-4. **Asynchronous synchronization:** external timelines, ownership transfers,
+ 4. **Metal/MPS buffer sharing (API implemented; data visibility unresolved):**
+    Apple-only Metal backend, Vulkan LUID matching, MTLBuffer import/export,
+    DLPack byte-offset leases and host-driven synchronization. Native round-trip
+    currently fails on tested MoltenVK/Apple M1: cross-API writes are not visible.
+    Resolving this is required before claiming working zero-copy interoperability.
+    External `VkImage` binding and external semaphores remain unsupported.
+ 5. **Asynchronous synchronization:** external timelines, ownership transfers,
    submission segments, failed invocation recovery, generation/lease retirement.
-5. **Neurus integration (implemented):** pin the independently published bridge under
+ 6. **Neurus integration (implemented):** pin the independently published bridge under
    Neurus-Lib, prepare Python environment, publish neural definitions, integrate
    runtime nodes and expose authoring via Editor operations.
-6. **Additional backends and optimization:** MPS staging/native-sharing research,
+ 7. **Additional backends and optimization:** MPS staging/native-sharing compatibility,
    bounded reusable frame slots, model preparation/reload and performance metrics.
 
 Remaining GPU coverage includes resize/reload/removal/shutdown tests and

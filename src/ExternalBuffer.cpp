@@ -234,8 +234,12 @@ ExternalBuffer::ExternalBuffer(VkDevice device, VkPhysicalDevice physicalDevice,
 		}
 		else
 		{
-			allocateInfo.memoryTypeIndex = SelectMemoryType(physicalDevice,
-				requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
+			// MTLBuffer.contents is available only for shared (host-visible) storage.
+			allocateInfo.memoryTypeIndex = metalPath
+				? SelectMemoryType(physicalDevice, requirements.memoryTypeBits,
+					VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+				: SelectMemoryType(physicalDevice, requirements.memoryTypeBits,
+					VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
 			dedicatedInfo.buffer = buffer;
 			exportInfo.handleTypes =
 				static_cast<VkExternalMemoryHandleTypeFlags>(handleType);

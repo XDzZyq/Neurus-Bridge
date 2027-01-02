@@ -19,20 +19,35 @@ external = selection.import_external_memory(
 Neurus owns the Python `Pass`, `TensorSpec`, and `PassExecutor` in
 `neurus.render.neural`. Bridge's C++ `TensorSpec` remains low-level storage
 metadata; Bridge owns storage, DLPack interchange, stateless backend resolution
-and external-memory imports. `select_backend(preference, device_uuid)` resolves
+and external-memory imports. `select_backend(preference, device_uuid,
+luid=None)` resolves
 to a `BackendSelection`: CPU preference always selects CPU; automatic selects
-CUDA when available for the UUID and otherwise CPU; forced CUDA returns `None`
-only when no matching CUDA device is available. `import_external_memory(...)`
+CUDA when available for the UUID, then Metal when a valid eight-byte Vulkan LUID
+matches a Metal registry ID, and otherwise CPU; forced CUDA/Metal returns `None`
+when no matching device is available. `import_external_memory(...)`
 takes an explicit `kind`: `"host"` wraps a non-owning host pointer for a CPU
-selection, and `"opaque"` imports an exported OS handle for a CUDA selection.
+selection, `"opaque"` imports an exported OS handle for a CUDA selection, and
+`"metal"` imports an MTLBuffer pointer for a Metal selection. The optional
+`offset` (bytes) is supported only for Metal and must fit within the allocation.
 A kind/backend mismatch fails explicitly. `synchronize()` is a no-op for CPU and
-synchronizes the CUDA device otherwise. `external_memory_backend` reports
-`"cuda"` when the optional CUDA target is linked and `"cpu"` otherwise.
+synchronizes the CUDA device otherwise; Metal deliberately raises
+`RuntimeError`: the MPS owner must call `torch.mps.synchronize()` before Vulkan
+reads. `external_memory_backend` reports `"metal"` on macOS with the Metal target,
+`"cuda"` when CUDA is linked, and `"cpu"` otherwise.
 Inputs are read-only **by convention**; PyTorch can still mutate their storage.
 
 `ExternalTensor` is exposed in every build. CPU selection and CPU host-pointer
 import work in CUDA-free builds. Its `__dlpack_device__` returns `(1, 0)` for
-CPU and `(2, device)` for CUDA; CPU exports reject `stream != None`, `copy=True`
-and foreign `dl_device`.
+CPU, `(2, device)` for CUDA and `(8, device)` for Metal; CPU exports reject
+`stream != None`, `copy=True` and foreign `dl_device`.
+
+`selection.export_metal_buffer(tensor)` yields a `MetalBufferExport` containing
+the borrowed MTLBuffer `handle`, `allocation_size` and `offset` for an MPS tensor. Keep the
+export and tensor alive until Vulkan copies and all DLPack consumers finish;
+the native view uses `kind="metal"`. The host must wait for its Vulkan queue
+before consuming the exported MTLBuffer in MPS. **Known limitation:** the
+native MoltenVK visibility test currently fails in both directions on the
+tested Apple M1/Vulkan SDK; these APIs do not yet guarantee working zero-copy
+data sharing across the two runtimes.
 
 See [architecture](architecture.md) for ownership and copy semantics.

@@ -8,6 +8,9 @@
 #include <neurus_bridge/ExternalBuffer.hpp>
 #include <neurus_bridge/ExternalBufferPool.hpp>
 #endif
+#ifdef NEURUS_BRIDGE_CONSUMER_METAL
+#include <neurus_bridge/Metal.hpp>
+#endif
 
 #include <array>
 #include <cstdint>
@@ -48,6 +51,10 @@ int main()
 		region.aspectMask != VK_IMAGE_ASPECT_COLOR_BIT)
 		return 1;
 	static_assert(sizeof(ExternalBufferPool) > 0);
+#endif
+#ifdef NEURUS_BRIDGE_CONSUMER_METAL
+	static_assert(sizeof(VulkanDeviceIdentity) > 0);
+	(void)FindMetalBackend(VulkanDeviceIdentity{});
 #endif
 	return 0;
 }
