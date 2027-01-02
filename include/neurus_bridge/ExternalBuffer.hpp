@@ -22,7 +22,8 @@ struct ExternalImageCopyRegion
 ///
 /// CPU selections allocate mapped coherent host memory exposed as HostPointer;
 /// CUDA selections allocate dedicated device-local exportable memory exposed as
-/// an OpaqueHandle whose native handle is owned and closed by this class.
+/// an OpaqueHandle whose native handle is owned and closed by this class. Metal
+/// allocations export a MetalBuffer view; imported Metal views borrow the handle.
 /// Copy methods record tightly packed copies and internal-buffer barriers into a
 /// caller-provided command buffer without submitting or waiting.
 class ExternalBuffer
@@ -30,6 +31,10 @@ class ExternalBuffer
 public:
 	ExternalBuffer(VkDevice device, VkPhysicalDevice physicalDevice,
 	               const BackendSelection& selection,
+	               std::uint64_t byteSize, std::uint64_t generation,
+	               const char* debugName = nullptr);
+	ExternalBuffer(VkDevice device, VkPhysicalDevice physicalDevice,
+	               const BackendSelection& selection, const ExternalMemoryView& imported,
 	               std::uint64_t byteSize, std::uint64_t generation,
 	               const char* debugName = nullptr);
 	~ExternalBuffer();
@@ -43,6 +48,7 @@ public:
 	const BackendSelection& Selection() const;
 	std::uint64_t Generation() const;
 	std::uint64_t ByteSize() const;
+	std::uint64_t Offset() const;
 
 	void RecordImageToBuffer(VkCommandBuffer commandBuffer,
 	                         const ExternalImageCopyRegion& source);
@@ -60,6 +66,7 @@ private:
 	bool m_isMapped = false;
 	std::uint64_t m_allocationSize = 0;
 	std::uint64_t m_byteSize = 0;
+	std::uint64_t m_offset = 0;
 	std::uint64_t m_generation = 0;
 	std::uint64_t m_exportedHandle = 0;
 	ExternalMemoryView m_view{};
