@@ -28,9 +28,11 @@ bool ExternalBufferPool::Supports(const BackendSelection& selection) const
 	case Backend::CPU:
 		return selection.deviceIndex == 0;
 	case Backend::CUDA:
+	case Backend::Metal:
 		if (selection.deviceIndex < 0)
 			return false;
-		return detail::HasTransferExport(QueryVulkanInterop(m_physicalDevice));
+		const VulkanInteropPlan plan = QueryVulkanInterop(m_physicalDevice);
+		return plan.backend == selection.backend && detail::HasTransferExport(plan);
 	}
 	return false;
 }
@@ -44,9 +46,9 @@ std::shared_ptr<ExternalBuffer> ExternalBufferPool::Acquire(
 	if (!byteSize)
 		throw std::invalid_argument("External buffer pool requires a nonzero byte size");
 	ValidateBackendSelection(selection);
-	if (selection.backend == Backend::CUDA && !Supports(selection))
+	if (selection.backend != Backend::CPU && !Supports(selection))
 		throw std::runtime_error(
-			"Vulkan external-memory export is unavailable for the selected CUDA backend");
+			"Vulkan external-memory export is unavailable for the selected accelerator backend");
 
 	const std::string keyString(key);
 	const auto entry = m_entries.find(keyString);

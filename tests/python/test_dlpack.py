@@ -1,4 +1,5 @@
 import gc
+import ctypes
 import subprocess
 import sys
 
@@ -139,7 +140,7 @@ def test_allocation_bounds():
         bridge.allocate((1,), "complex64")
 
 
-@pytest.mark.parametrize("native_backend", ["cpu", "cuda"])
+@pytest.mark.parametrize("native_backend", ["cpu", "cuda", "metal"])
 def test_public_accelerator_exports_follow_native_extension(monkeypatch, native_backend):
     import importlib.util
     from pathlib import Path
@@ -152,7 +153,7 @@ def test_public_accelerator_exports_follow_native_extension(monkeypatch, native_
     native.TensorBuffer = neurus_bridge.TensorBuffer
     native.BackendSelection = BackendSelection
     native.ExternalTensor = object
-    native.select_backend = lambda preference, uuid: None
+    native.select_backend = lambda preference, uuid, luid=None: None
     native.external_memory_backend = native_backend
     monkeypatch.setitem(sys.modules, "neurus_bridge._native", native)
 
@@ -187,9 +188,266 @@ def test_select_backend_automatic_resolves_for_uuid():
 
 def test_select_backend_validates_preference_and_uuid():
     with pytest.raises(ValueError, match="preference"):
-        select_backend("metal", bytes(16))
+        select_backend("unknown", bytes(16))
     with pytest.raises(ValueError, match="16 bytes"):
         select_backend("cpu", bytes(15))
+    with pytest.raises(ValueError, match="Vulkan device LUID must have 8 bytes"):
+        select_backend("metal", bytes(16), luid=bytes(7))
+    with pytest.raises(TypeError):
+        select_backend("metal", bytes(16), luid=123)
+
+
+def test_forced_metal_without_luid_is_unavailable():
+    assert select_backend("metal", bytes(16)) is None
+
+
+def _metal_selection():
+    if sys.platform != "darwin" or not torch.backends.mps.is_available():
+        pytest.skip("Metal/MPS is not available on this host")
+    if external_memory_backend != "metal":
+        assert external_memory_backend == "metal", "Metal target is missing on MPS-capable macOS"
+
+    import ctypes
+    import ctypes.util
+
+    metal_path = ctypes.util.find_library("Metal")
+    objc_path = ctypes.util.find_library("objc")
+    if not metal_path or not objc_path:
+        pytest.skip("Metal or Objective-C runtime is unavailable")
+    metal = ctypes.CDLL(metal_path)
+    objc = ctypes.CDLL(objc_path)
+    metal.MTLCreateSystemDefaultDevice.restype = ctypes.c_void_p
+    device = metal.MTLCreateSystemDefaultDevice()
+    if not device:
+        pytest.skip("No default Metal device is available")
+    objc.sel_registerName.argtypes = [ctypes.c_char_p]
+    objc.sel_registerName.restype = ctypes.c_void_p
+    registry_selector = objc.sel_registerName(b"registryID")
+    try:
+        registry_id = ctypes.CFUNCTYPE(ctypes.c_uint64, ctypes.c_void_p, ctypes.c_void_p)(
+            ("objc_msgSend", objc)
+        )(device, registry_selector)
+    finally:
+        core_foundation = ctypes.CDLL(ctypes.util.find_library("CoreFoundation"))
+        core_foundation.CFRelease.argtypes = [ctypes.c_void_p]
+        core_foundation.CFRelease.restype = None
+        core_foundation.CFRelease(device)
+    if not registry_id:
+        pytest.skip("Metal device registry ID is unavailable")
+    selection = select_backend("metal", bytes(16), luid=registry_id.to_bytes(8, "big"))
+    assert selection is not None
+    assert selection.name == "metal"
+    assert selection.device_index == 0
+    return selection
+
+
+def test_metal_device_selection_when_available():
+    _metal_selection()
+
+
+def test_metal_buffer_export_properties_and_slice():
+    selection = _metal_selection()
+    tensor = torch.arange(16, dtype=torch.float32, device="mps")
+    exported = selection.export_metal_buffer(tensor)
+    assert exported.handle == tensor.data_ptr()
+    assert exported.offset == 0
+    assert exported.allocation_size >= 64
+    assert exported.byte_size == 64
+    assert exported.shape == [16]
+    assert exported.dtype == "float32"
+    assert exported.device_index == 0
+    original_view = selection.import_external_memory(
+        exported.handle, exported.allocation_size, exported.shape,
+        exported.dtype, "metal", offset=exported.offset,
+    )
+    original_tensor = torch.from_dlpack(original_view)
+    assert original_tensor.__dlpack_device__() == (8, 0)
+    original_tensor.fill_(9)
+    torch.mps.synchronize()
+    assert torch.all(tensor == 9)
+    del original_tensor, original_view, exported, tensor
+    tensor = torch.arange(16, dtype=torch.float32, device="mps")
+
+    sliced = tensor[4:12]
+    sliced_export = selection.export_metal_buffer(sliced)
+    assert sliced_export.offset + sliced_export.byte_size <= sliced_export.allocation_size
+    imported = selection.import_external_memory(
+        sliced_export.handle, sliced_export.allocation_size, sliced_export.shape,
+        sliced_export.dtype, "metal", offset=sliced_export.offset,
+    )
+    torch.testing.assert_close(torch.from_dlpack(imported), sliced)
+
+
+def test_metal_buffer_export_rejects_invalid_input():
+    selection = _metal_selection()
+    tensor = torch.arange(16, dtype=torch.float32, device="mps")
+    with pytest.raises(ValueError, match="contiguous"):
+        selection.export_metal_buffer(tensor.reshape(4, 4).t())
+    with pytest.raises(ValueError, match="Metal"):
+        _cpu_selection().export_metal_buffer(tensor)
+    with pytest.raises(ValueError, match="device"):
+        selection.export_metal_buffer(torch.arange(16))
+    if getattr(torch.mps, "device_count", lambda: 1)() > 1:
+        with pytest.raises(ValueError, match="device"):
+            selection.export_metal_buffer(torch.arange(16, device="mps:1"))
+    try:
+        complex_tensor = torch.ones(4, dtype=torch.complex64, device="mps")
+    except (RuntimeError, TypeError):
+        pass  # This MPS runtime does not support complex64.
+    else:
+        with pytest.raises(ValueError, match="dtype"):
+            selection.export_metal_buffer(complex_tensor)
+
+
+def test_metal_buffer_export_lifetime_and_roundtrip():
+    selection = _metal_selection()
+    tensor = torch.arange(16, dtype=torch.float32, device="mps")
+    exported = selection.export_metal_buffer(tensor)
+    del tensor
+    gc.collect()
+    imported = selection.import_external_memory(
+        exported.handle, exported.allocation_size, exported.shape,
+        exported.dtype, "metal", offset=exported.offset,
+    )
+    view = torch.from_dlpack(imported)
+    assert view.__dlpack_device__() == (8, 0)
+    torch.testing.assert_close(view.cpu(), torch.arange(16, dtype=torch.float32))
+    view.fill_(7)
+    torch.mps.synchronize()
+    assert torch.all(torch.from_dlpack(imported) == 7)
+    del view, imported, exported
+    gc.collect()
+    for _ in range(50):
+        tensor = torch.arange(16, dtype=torch.float32, device="mps")
+        exported = selection.export_metal_buffer(tensor)
+        del tensor, exported
+    gc.collect()
+
+
+def test_metal_buffer_export_versioned_capsule():
+    selection = _metal_selection()
+    tensor = torch.arange(4, device="mps", dtype=torch.float32)
+
+    class VersionedMetalProducer:
+        def __dlpack_device__(self):
+            return tensor.__dlpack_device__()
+
+        def __dlpack__(self):
+            try:
+                capsule = tensor.__dlpack__(max_version=(1, 0))
+            except TypeError as error:
+                pytest.skip(f"This PyTorch version does not support versioned MPS DLPack: {error}")
+            capsule_api = ctypes.pythonapi.PyCapsule_GetName
+            capsule_api.argtypes = [ctypes.py_object]
+            capsule_api.restype = ctypes.c_char_p
+            assert capsule_api(capsule) == b"dltensor_versioned"
+            return capsule
+
+    exported = selection.export_metal_buffer(VersionedMetalProducer())
+    assert exported.byte_size == 16
+    assert exported.handle == tensor.data_ptr()
+
+
+@pytest.mark.parametrize("versioned", [False, True])
+@pytest.mark.parametrize("invalid", [False, True])
+def test_metal_buffer_export_deletes_capsule_once(versioned, invalid):
+    selection = _metal_selection()
+    tensor = torch.arange(4, device="mps", dtype=torch.float32)
+    counter = []
+    capsules = []
+
+    class Device(ctypes.Structure):
+        _fields_ = [("device_type", ctypes.c_int), ("device_id", ctypes.c_int)]
+
+    class DType(ctypes.Structure):
+        _fields_ = [("code", ctypes.c_uint8), ("bits", ctypes.c_uint8), ("lanes", ctypes.c_uint16)]
+
+    class DLTensor(ctypes.Structure):
+        _fields_ = [
+            ("data", ctypes.c_void_p), ("device", Device), ("ndim", ctypes.c_int32),
+            ("dtype", DType), ("shape", ctypes.POINTER(ctypes.c_int64)),
+            ("strides", ctypes.POINTER(ctypes.c_int64)), ("byte_offset", ctypes.c_uint64),
+        ]
+
+    class Version(ctypes.Structure):
+        _fields_ = [("major", ctypes.c_uint32), ("minor", ctypes.c_uint32)]
+
+    deleter_type = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
+
+    class LegacyManaged(ctypes.Structure):
+        _fields_ = [("dl_tensor", DLTensor), ("manager_ctx", ctypes.c_void_p),
+                    ("deleter", deleter_type)]
+
+    class VersionedManaged(ctypes.Structure):
+        _fields_ = [("version", Version), ("manager_ctx", ctypes.c_void_p),
+                    ("deleter", deleter_type), ("flags", ctypes.c_uint64),
+                    ("dl_tensor", DLTensor)]
+
+    @deleter_type
+    def counted_deleter(_managed):
+        counter.append("deleted")
+
+    shape = (ctypes.c_int64 * 1)(4)
+    metadata = DLTensor(
+        tensor.data_ptr(), Device(8, 0), 1, DType(2, 32, 1), shape, None, 0,
+    )
+    if versioned:
+        managed = VersionedManaged(Version(999 if invalid else 1, 0), None,
+                                   counted_deleter, 0, metadata)
+        name = b"dltensor_versioned"
+    else:
+        if invalid:
+            metadata.dtype.code = 5  # Unsupported complex dtype.
+        managed = LegacyManaged(metadata, None, counted_deleter)
+        name = b"dltensor"
+
+    make_capsule = ctypes.pythonapi.PyCapsule_New
+    make_capsule.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p]
+    make_capsule.restype = ctypes.py_object
+
+    class Producer:
+        def __dlpack_device__(self):
+            return (8, 0)
+
+        def __dlpack__(self):
+            # Capsule name memory must outlive the capsule.
+            capsule = make_capsule(ctypes.addressof(managed), name, None)
+            assert ctypes.pythonapi.PyCapsule_IsValid(capsule, name) == 1
+            capsules.append(capsule)
+            return capsule
+
+    ctypes.pythonapi.PyCapsule_IsValid.argtypes = [ctypes.py_object, ctypes.c_char_p]
+    ctypes.pythonapi.PyCapsule_IsValid.restype = ctypes.c_int
+    if invalid:
+        with pytest.raises(ValueError, match="version|dtype"):
+            selection.export_metal_buffer(Producer())
+    else:
+        exported = selection.export_metal_buffer(Producer())
+        assert exported.handle == tensor.data_ptr()
+        get_name = ctypes.pythonapi.PyCapsule_GetName
+        get_name.argtypes = [ctypes.py_object]
+        get_name.restype = ctypes.c_char_p
+        assert get_name(capsules[0]) == b"used_" + name
+        with pytest.raises((RuntimeError, ValueError)):
+            torch.from_dlpack(capsules[0])
+
+        class ReusedProducer:
+            def __dlpack_device__(self):
+                return (8, 0)
+
+            def __dlpack__(self):
+                return capsules[0]
+
+        with pytest.raises(ValueError, match="capsule"):
+            selection.export_metal_buffer(ReusedProducer())
+        assert counter == []
+        del exported
+    gc.collect()
+    assert counter == ["deleted"]
+    get_name = ctypes.pythonapi.PyCapsule_GetName
+    get_name.argtypes = [ctypes.py_object]
+    get_name.restype = ctypes.c_char_p
+    assert get_name(capsules[0]) == b"used_" + name
 
 
 def test_forced_cuda_returns_none_only_when_unavailable():
@@ -289,8 +547,17 @@ def test_external_export_validates_protocol_arguments():
 def test_external_memory_import_validates_kind_and_bounds():
     host = np.zeros(4, dtype=np.float32)
     selection = _cpu_selection()
+    assert selection.import_external_memory(
+        host.ctypes.data, host.nbytes, (4,), "float32", "host", offset=0
+    ).__dlpack_device__() == (1, 0)
     with pytest.raises(ValueError, match="kind"):
         selection.import_external_memory(host.ctypes.data, host.nbytes, (4,), "float32", "opaque")
+    with pytest.raises(ValueError, match="CPU external-memory import requires kind='host'"):
+        selection.import_external_memory(host.ctypes.data, host.nbytes, (4,), "float32", "metal")
+    with pytest.raises((ValueError, RuntimeError), match="offset"):
+        selection.import_external_memory(
+            host.ctypes.data, host.nbytes, (3,), "float32", "host", offset=4
+        )
     with pytest.raises(ValueError, match="kind"):
         selection.import_external_memory(host.ctypes.data, host.nbytes, (4,), "float32", "unknown")
     with pytest.raises(ValueError, match="pointer"):

@@ -18,6 +18,14 @@
 
 using namespace neurus::bridge;
 
+namespace neurus::bridge
+{
+struct ExternalBufferTestAccess
+{
+	static VkBuffer Buffer(const ExternalBuffer& buffer) { return buffer.m_buffer; }
+};
+}
+
 namespace {
 
 constexpr std::uint32_t kInvalidIndex = std::numeric_limits<std::uint32_t>::max();
@@ -224,6 +232,28 @@ struct TestContext
 	}
 
 	bool Available() const { return device != VK_NULL_HANDLE; }
+
+	bool EnableExtensions(const std::vector<const char*>& extensions)
+	{
+		VkDevice replacement = CreateDeviceFor(physicalDevice, queueFamilyIndex, extensions);
+		if (!replacement)
+			return false;
+		VkCommandPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+		poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+		poolInfo.queueFamilyIndex = queueFamilyIndex;
+		VkCommandPool replacementPool = VK_NULL_HANDLE;
+		if (vkCreateCommandPool(replacement, &poolInfo, nullptr, &replacementPool) != VK_SUCCESS)
+		{
+			vkDestroyDevice(replacement, nullptr);
+			return false;
+		}
+		vkDestroyCommandPool(device, commandPool, nullptr);
+		vkDestroyDevice(device, nullptr);
+		device = replacement;
+		commandPool = replacementPool;
+		vkGetDeviceQueue(device, queueFamilyIndex, 0, &queue);
+		return true;
+	}
 
 	void RequireNoValidationErrors() const
 	{
@@ -958,7 +988,7 @@ void checkCudaCapability(TestContext& context)
 {
 	const VulkanInteropPlan plan = QueryVulkanInterop(context.physicalDevice);
 	const BackendSelection selection{Backend::CUDA, 0, DeviceUUID{}};
-	if (!plan.externalMemory ||
+	if (plan.backend != Backend::CUDA || !plan.externalMemory ||
 	    plan.externalHandleType == static_cast<VkExternalMemoryHandleTypeFlagBits>(0))
 	{
 		rejects<std::runtime_error>([&]
@@ -995,6 +1025,214 @@ void checkCudaCapability(TestContext& context)
 	vkDestroyDevice(interopDevice, nullptr);
 }
 
+void checkMetalImport(TestContext& context)
+{
+#if defined(__APPLE__)
+	const VulkanInteropPlan plan = QueryVulkanInterop(context.physicalDevice);
+	if (plan.backend != Backend::Metal || !plan.externalMemory || !plan.externalImport)
+	{
+		std::cout << "Metal import unsupported; hardware-dependent checks skipped\n";
+		return;
+	}
+	VkPhysicalDeviceIDProperties IDs{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+	VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+	properties.pNext = &IDs;
+	vkGetPhysicalDeviceProperties2(context.physicalDevice, &properties);
+	DeviceUUID UUID{};
+	std::memcpy(UUID.data(), IDs.deviceUUID, UUID.size());
+	const BackendSelection selection{Backend::Metal, 0, UUID};
+	ExternalBufferPool pool(context.device, context.physicalDevice);
+	require(pool.Supports(selection), "Metal interop plan must enable pool support");
+	std::vector<const char*> extensions;
+	for (const auto& extension : plan.deviceExtensions)
+		extensions.push_back(extension.c_str());
+	require(context.EnableExtensions(extensions), "Failed to enable Metal external memory extension");
+
+	ExternalBuffer exported(context.device, context.physicalDevice, selection, 4096, 1);
+	const ExternalMemoryView view = exported.View();
+	require(view.kind == ExternalMemoryKind::MetalBuffer && view.nativeHandle &&
+		view.allocationSize >= 4096 && view.offset == 0 &&
+		exported.ByteSize() == 4096 && exported.Offset() == 0,
+		"Metal allocation view metadata mismatch");
+	ExternalMemoryView imported = view;
+	imported.offset = 256;
+	auto rejectImport = [&](const ExternalMemoryView& invalid, std::uint64_t size,
+		const BackendSelection& backend)
+	{
+		rejects<std::invalid_argument>([&]
+		{
+			ExternalBuffer buffer(context.device, context.physicalDevice, backend, invalid, size, 2);
+		});
+	};
+	auto invalid = imported;
+	invalid.kind = ExternalMemoryKind::OpaqueHandle;
+	rejectImport(invalid, 512, selection);
+	invalid = imported;
+	invalid.nativeHandle = 0;
+	rejectImport(invalid, 512, selection);
+	invalid = imported;
+	invalid.allocationSize = 0;
+	rejectImport(invalid, 512, selection);
+	rejectImport(imported, 0, selection);
+	invalid = imported;
+	invalid.offset = invalid.allocationSize - 511;
+	rejectImport(invalid, 512, selection);
+	invalid.offset = std::numeric_limits<std::uint64_t>::max() - 255;
+	rejectImport(invalid, 512, selection);
+	rejectImport(imported, 512, BackendSelection{Backend::CPU, 0, UUID});
+	rejectImport(imported, 512, BackendSelection{Backend::Metal, -1, UUID});
+	rejects<std::invalid_argument>([&]
+	{
+		ExternalBuffer buffer(context.device, context.physicalDevice, selection,
+			imported, 512, 0);
+	});
+	rejects<std::invalid_argument>([&]
+	{
+		ExternalBuffer buffer(VK_NULL_HANDLE, context.physicalDevice, selection,
+			imported, 512, 2);
+	});
+	rejects<std::invalid_argument>([&]
+	{
+		ExternalBuffer buffer(context.device, VK_NULL_HANDLE, selection,
+			imported, 512, 2);
+	});
+
+	ExternalBuffer buffer(context.device, context.physicalDevice, selection, imported, 512, 2);
+	require(buffer.View().kind == ExternalMemoryKind::MetalBuffer &&
+		buffer.View().nativeHandle == view.nativeHandle &&
+		buffer.View().offset == 256 && buffer.Offset() == 256 &&
+		buffer.ByteSize() == 512, "Imported Metal view metadata mismatch");
+	TestBuffer upload = CreateHostVisibleBuffer(context, 4096, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+	TestBuffer readback = CreateHostVisibleBuffer(context, 4096, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+	std::memset(upload.mapped, 0x33, 4096);
+	VkCommandBuffer commandBuffer = context.BeginOneTimeCommandBuffer();
+	RecordTestBufferBarrier(commandBuffer, upload.buffer, VK_PIPELINE_STAGE_HOST_BIT,
+		VK_ACCESS_HOST_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+	// Raw Vulkan commands operate on the full imported VkBuffer, not the Bridge view.
+	VkBufferCopy initializeCopy{};
+	initializeCopy.size = 4096;
+	vkCmdCopyBuffer(commandBuffer, upload.buffer, ExternalBufferTestAccess::Buffer(buffer),
+		1, &initializeCopy);
+	context.SubmitAndWait(commandBuffer);
+	auto readFullRange = [&]
+	{
+		VkCommandBuffer readCommand = context.BeginOneTimeCommandBuffer();
+		RecordTestBufferBarrier(readCommand, ExternalBufferTestAccess::Buffer(buffer),
+			VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
+			VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+		VkBufferCopy readCopy{};
+		readCopy.size = 4096;
+		vkCmdCopyBuffer(readCommand, ExternalBufferTestAccess::Buffer(buffer),
+			readback.buffer, 1, &readCopy);
+		RecordTestBufferBarrier(readCommand, readback.buffer,
+			VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+			VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+		context.SubmitAndWait(readCommand);
+	};
+	readFullRange();
+	const auto* fullBytes = static_cast<const std::uint8_t*>(readback.mapped);
+	for (std::uint64_t i = 0; i < 4096; ++i)
+		require(fullBytes[i] == 0x33, "Full imported Metal allocation was not initialized");
+	std::memset(upload.mapped, 0x7B, 4096);
+	commandBuffer = context.BeginOneTimeCommandBuffer();
+	RecordTestBufferBarrier(commandBuffer, upload.buffer, VK_PIPELINE_STAGE_HOST_BIT,
+		VK_ACCESS_HOST_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+	buffer.RecordBufferToBuffer(commandBuffer, upload.buffer, 0, 512);
+	rejects<std::invalid_argument>([&]
+	{
+		buffer.RecordBufferToBuffer(commandBuffer, upload.buffer, 0, 513);
+	});
+	context.SubmitAndWait(commandBuffer);
+	readFullRange();
+	for (std::uint64_t i = 0; i < 4096; ++i)
+		require(fullBytes[i] == (i >= 256 && i < 768 ? 0x7B : 0x33),
+			"Metal buffer copy changed bytes outside its offset view");
+	commandBuffer = context.BeginOneTimeCommandBuffer();
+	// Exercise image copies through the imported view using its own offset.
+	TestImage image = CreateTestImage(context, VK_FORMAT_R8_UNORM, {512, 1});
+	ExternalImageCopyRegion region{image.image, VK_FORMAT_R8_UNORM,
+		VK_IMAGE_ASPECT_COLOR_BIT, {512, 1}};
+	RecordImageBarrier(commandBuffer, image.image, VK_IMAGE_ASPECT_COLOR_BIT,
+		VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+		VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
+		VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+	buffer.RecordBufferToImage(commandBuffer, region);
+	RecordImageBarrier(commandBuffer, image.image, VK_IMAGE_ASPECT_COLOR_BIT,
+		VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+		VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+		VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+	const VkBufferImageCopy copy = MakeBufferImageCopy(VK_IMAGE_ASPECT_COLOR_BIT, {512, 1});
+	vkCmdCopyImageToBuffer(commandBuffer, image.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+		readback.buffer, 1, &copy);
+	RecordTestBufferBarrier(commandBuffer, readback.buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+		VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+	context.SubmitAndWait(commandBuffer);
+	const auto* bytes = static_cast<const std::uint8_t*>(readback.mapped);
+	for (std::uint64_t i = 0; i < 512; ++i)
+		require(bytes[i] == 0x7B, "Imported Metal view copy missed its offset");
+	// A second image round-trip writes a different pattern at the view offset.
+	std::memset(upload.mapped, 0x69, 512);
+	commandBuffer = context.BeginOneTimeCommandBuffer();
+	RecordTestBufferBarrier(commandBuffer, upload.buffer, VK_PIPELINE_STAGE_HOST_BIT,
+		VK_ACCESS_HOST_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+	RecordImageBarrier(commandBuffer, image.image, VK_IMAGE_ASPECT_COLOR_BIT,
+		VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+		VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+		VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+	vkCmdCopyBufferToImage(commandBuffer, upload.buffer, image.image,
+		VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+	RecordImageBarrier(commandBuffer, image.image, VK_IMAGE_ASPECT_COLOR_BIT,
+		VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+		VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+		VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+	buffer.RecordImageToBuffer(commandBuffer, region);
+	context.SubmitAndWait(commandBuffer);
+	commandBuffer = context.BeginOneTimeCommandBuffer();
+	RecordImageBarrier(commandBuffer, image.image, VK_IMAGE_ASPECT_COLOR_BIT,
+		VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+		VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+		VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+	buffer.RecordBufferToImage(commandBuffer, region);
+	RecordImageBarrier(commandBuffer, image.image, VK_IMAGE_ASPECT_COLOR_BIT,
+		VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+		VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+		VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+	vkCmdCopyImageToBuffer(commandBuffer, image.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+		readback.buffer, 1, &copy);
+	RecordTestBufferBarrier(commandBuffer, readback.buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+		VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+	context.SubmitAndWait(commandBuffer);
+	for (std::uint64_t i = 0; i < 512; ++i)
+		require(bytes[i] == 0x69, "Imported Metal image copy missed its view offset");
+	readFullRange();
+	for (std::uint64_t i = 0; i < 4096; ++i)
+		require(fullBytes[i] == (i >= 256 && i < 768 ? 0x69 : 0x33),
+			"Metal image copy changed bytes outside its offset view");
+	ExternalMemoryView unaligned = view;
+	unaligned.offset = 1;
+	ExternalBuffer byteAddressable(context.device, context.physicalDevice, selection,
+		unaligned, 512, 4);
+	commandBuffer = context.BeginOneTimeCommandBuffer();
+	byteAddressable.RecordBufferToBuffer(commandBuffer, upload.buffer, 0, 512);
+	context.SubmitAndWait(commandBuffer);
+	TestImage rgba = CreateTestImage(context, VK_FORMAT_R8G8B8A8_UNORM, {128, 1});
+	ExternalImageCopyRegion rgbaRegion{rgba.image, VK_FORMAT_R8G8B8A8_UNORM,
+		VK_IMAGE_ASPECT_COLOR_BIT, {128, 1}};
+	commandBuffer = context.BeginOneTimeCommandBuffer();
+	rejects<std::invalid_argument>([&]
+	{
+		byteAddressable.RecordBufferToImage(commandBuffer, rgbaRegion);
+	});
+	rejects<std::invalid_argument>([&]
+	{
+		byteAddressable.RecordImageToBuffer(commandBuffer, rgbaRegion);
+	});
+	context.SubmitAndWait(commandBuffer);
+#else
+	(void)context;
+#endif
+}
+
 void WriteMappedLease(const std::shared_ptr<ExternalBuffer>& buffer, std::uint8_t seed)
 {
 	require(buffer != nullptr, "Expected a pooled external buffer lease");
@@ -1017,18 +1255,24 @@ void WriteMappedLease(const std::shared_ptr<ExternalBuffer>& buffer, std::uint8_
 void checkPoolSupport(TestContext& context)
 {
 	const VulkanInteropPlan plan = QueryVulkanInterop(context.physicalDevice);
-	const bool expectsCUDA = plan.externalMemory &&
+	const bool hasTransferExport = plan.externalMemory &&
 		plan.externalHandleType != static_cast<VkExternalMemoryHandleTypeFlagBits>(0);
 	ExternalBufferPool pool(context.device, context.physicalDevice);
 	require(pool.Supports(BackendSelection{Backend::CPU, 0, DeviceUUID{}}),
 		"CPU selection must be supported by the external buffer pool");
-	require(pool.Supports(BackendSelection{Backend::CUDA, 0, DeviceUUID{}}) == expectsCUDA,
-		"CUDA support must match external-memory export capability");
+	require(pool.Supports(BackendSelection{Backend::CUDA, 0, DeviceUUID{}}) ==
+		(hasTransferExport && plan.backend == Backend::CUDA),
+		"CUDA support must match CUDA external-memory export capability");
+	require(pool.Supports(BackendSelection{Backend::Metal, 0, DeviceUUID{}}) ==
+		(hasTransferExport && plan.backend == Backend::Metal),
+		"Metal support must match Metal external-memory export capability");
+	require(!pool.Supports(BackendSelection{Backend::Metal, -1, DeviceUUID{}}),
+		"Metal selection with negative device index must be unsupported");
 	require(!pool.Supports(BackendSelection{Backend::CPU, 1, DeviceUUID{}}),
 		"CPU selection with nonzero device index must be unsupported");
 	require(!pool.Supports(BackendSelection{Backend::CUDA, -1, DeviceUUID{}}),
 		"CUDA selection with negative device index must be unsupported");
-	require(!pool.Supports(BackendSelection{static_cast<Backend>(2), 0, DeviceUUID{}}),
+	require(!pool.Supports(BackendSelection{static_cast<Backend>(99), 0, DeviceUUID{}}),
 		"Unknown backend selection must be unsupported");
 }
 
@@ -1172,11 +1416,11 @@ void checkPoolInvalidAndUnsupported(TestContext& context)
 	rejects<std::invalid_argument>([&]
 	{
 		(void)pool.Acquire("key", 256,
-			BackendSelection{static_cast<Backend>(2), 0, DeviceUUID{}});
+			BackendSelection{static_cast<Backend>(99), 0, DeviceUUID{}});
 	});
 
 	const VulkanInteropPlan plan = QueryVulkanInterop(context.physicalDevice);
-	const bool supportsCUDA = plan.externalMemory &&
+	const bool supportsCUDA = plan.backend == Backend::CUDA && plan.externalMemory &&
 		plan.externalHandleType != static_cast<VkExternalMemoryHandleTypeFlagBits>(0);
 	const BackendSelection CUDASelection{Backend::CUDA, 0, DeviceUUID{}};
 	if (!supportsCUDA)
@@ -1282,6 +1526,7 @@ int main()
 		checkPoolRetiredRetention(context);
 		checkPoolInvalidAndUnsupported(context);
 		checkPoolDestruction(context);
+		checkMetalImport(context);
 		context.RequireNoValidationErrors();
 		std::cout << "Vulkan external buffer allocation, pool, copy and validation checks passed\n";
 		return 0;

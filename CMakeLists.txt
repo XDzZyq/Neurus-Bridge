@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.24)
 project(NeurusBridge VERSION 0.1.0 LANGUAGES CXX)
+if(APPLE)
+	# ObjC++ must be enabled at this scope before platform sources are generated.
+	enable_language(OBJCXX)
+endif()
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
@@ -8,6 +12,7 @@ option(NEURUS_BRIDGE_BUILD_VULKAN "Build the Vulkan external transport library" 
 option(NEURUS_BRIDGE_BUILD_TESTS "Build standalone native tests" ${PROJECT_IS_TOP_LEVEL})
 
 set(NEURUS_BRIDGE_HAS_CUDA OFF)
+set(NEURUS_BRIDGE_HAS_METAL OFF)
 set(NEURUS_BRIDGE_HAS_VULKAN OFF)
 set(NEURUS_BRIDGE_BACKEND_TARGETS "")
 
@@ -17,9 +22,10 @@ add_library(neurus_bridge_core STATIC
 	src/ExternalTensor.cpp
 	src/NeurusBridge.cpp
 	src/Backend.cpp
+	src/Import.cpp
+	src/backends/BackendProvider.cpp
 	src/backends/cpu/ExternalTensor.cpp
-	# The CUDA driver probe has no CUDA dependency; Core owns selection.
-	src/backends/cuda/CUDAProbe.cpp
+	src/backends/cpu/Provider.cpp
 )
 add_library(NeurusBridge::Core ALIAS neurus_bridge_core)
 set_target_properties(neurus_bridge_core PROPERTIES
@@ -81,24 +87,29 @@ if(NEURUS_BRIDGE_BUILD_PYTHON)
 	set(PYBIND11_FINDPYTHON ON)
 	find_package(Python REQUIRED COMPONENTS Interpreter Development.Module)
 	find_package(pybind11 3 CONFIG REQUIRED)
-	pybind11_add_module(_native bindings/python/Module.cpp)
+	pybind11_add_module(_native bindings/python/Module.cpp bindings/python/PythonBackend.cpp)
 	target_link_libraries(_native PRIVATE NeurusBridge::Core)
-	target_include_directories(_native PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+	target_include_directories(_native PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/src)
+	target_sources(_native PRIVATE ${NEURUS_BRIDGE_BACKEND_PYTHON_SOURCES})
 	# The Python facade composes Core with every enabled backend target.
 	foreach(backend_target IN LISTS NEURUS_BRIDGE_BACKEND_TARGETS)
 		target_link_libraries(_native PRIVATE ${backend_target})
 	endforeach()
-	if(TARGET neurus_bridge_cuda)
-		target_compile_definitions(_native PRIVATE NEURUS_BRIDGE_WITH_CUDA=1)
-	endif()
 	install(TARGETS _native LIBRARY DESTINATION neurus_bridge RUNTIME DESTINATION neurus_bridge)
 endif()
 
 if(NEURUS_BRIDGE_BUILD_TESTS)
 	enable_testing()
 	add_executable(neurus_bridge_core_test tests/native/TestCore.cpp)
+	target_include_directories(neurus_bridge_core_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 	target_link_libraries(neurus_bridge_core_test PRIVATE NeurusBridge::Core)
 	add_test(NAME bridge_core COMMAND neurus_bridge_core_test)
+	if(TARGET neurus_bridge_metal)
+		add_executable(neurus_bridge_metal_test tests/native/TestMetal.cpp)
+		target_include_directories(neurus_bridge_metal_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+		target_link_libraries(neurus_bridge_metal_test PRIVATE NeurusBridge::Metal)
+		add_test(NAME bridge_metal COMMAND neurus_bridge_metal_test)
+	endif()
 	if(NEURUS_BRIDGE_BUILD_VULKAN)
 		add_executable(neurus_bridge_vulkan_test tests/native/TestVulkanInterop.cpp)
 		target_link_libraries(neurus_bridge_vulkan_test PRIVATE NeurusBridge::Vulkan)
@@ -106,6 +117,23 @@ if(NEURUS_BRIDGE_BUILD_TESTS)
 		add_executable(neurus_bridge_vulkan_buffer_test tests/native/TestExternalBuffer.cpp)
 		target_link_libraries(neurus_bridge_vulkan_buffer_test PRIVATE NeurusBridge::Vulkan)
 		add_test(NAME bridge_vulkan_buffer COMMAND neurus_bridge_vulkan_buffer_test)
+		if(APPLE)
+			set_tests_properties(bridge_vulkan_buffer PROPERTIES ENVIRONMENT "MVK_CONFIG_USE_MTLHEAP=0")
+		endif()
+	endif()
+	if(APPLE AND TARGET neurus_bridge_metal AND NEURUS_BRIDGE_BUILD_VULKAN)
+		add_executable(neurus_bridge_metal_interop_test tests/native/TestMetalInterop.mm)
+		target_compile_options(neurus_bridge_metal_interop_test PRIVATE -fobjc-arc)
+		target_include_directories(neurus_bridge_metal_interop_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+		target_link_libraries(neurus_bridge_metal_interop_test PRIVATE
+			NeurusBridge::Metal NeurusBridge::Vulkan "-framework Metal")
+		add_test(NAME bridge_metal_interop COMMAND neurus_bridge_metal_interop_test)
+		set_tests_properties(bridge_metal_interop PROPERTIES
+			ENVIRONMENT "MVK_CONFIG_USE_MTLHEAP=0" SKIP_RETURN_CODE 77)
+		add_test(NAME bridge_metal_config_rejected COMMAND
+			neurus_bridge_metal_interop_test --expect-config-rejected)
+		set_tests_properties(bridge_metal_config_rejected PROPERTIES
+			ENVIRONMENT "MVK_CONFIG_USE_MTLHEAP=1" SKIP_RETURN_CODE 77)
 	endif()
 endif()
 

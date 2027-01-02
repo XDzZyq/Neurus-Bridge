@@ -3,9 +3,11 @@
 #include "ExternalBufferSupport.hpp"
 #include "neurus_bridge/VulkanInterop.hpp"
 #include "platforms/NativeHandle.hpp"
+#include "platforms/Metal.hpp"
 #include "platforms/VulkanExternalMemory.hpp"
 
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <utility>
 
@@ -14,6 +16,9 @@ namespace neurus::bridge
 
 namespace
 {
+
+constexpr const char* kMetalConfigurationError =
+	"Metal/Vulkan external memory requires MVK_CONFIG_USE_MTLHEAP=0 before Vulkan initialization.";
 
 std::uint32_t SelectMemoryType(VkPhysicalDevice physicalDevice, std::uint32_t typeBits,
 	VkMemoryPropertyFlags required, VkMemoryPropertyFlags preferred)
@@ -74,7 +79,7 @@ std::uint32_t BytesPerPixel(VkFormat format)
 }
 
 void ValidateImageCopyRegion(VkCommandBuffer commandBuffer,
-	const ExternalImageCopyRegion& region, std::uint64_t byteSize)
+	const ExternalImageCopyRegion& region, std::uint64_t byteSize, std::uint64_t offset)
 {
 	if (!commandBuffer)
 		throw std::invalid_argument("External buffer copy requires a command buffer");
@@ -85,6 +90,8 @@ void ValidateImageCopyRegion(VkCommandBuffer commandBuffer,
 	const std::uint32_t bytesPerPixel = BytesPerPixel(region.format);
 	if (!bytesPerPixel)
 		throw std::invalid_argument("Unsupported image format for external buffer copy");
+	if (offset % bytesPerPixel != 0)
+		throw std::invalid_argument("External buffer image copy offset must align to the format texel size");
 	const VkImageAspectFlags expectedAspect = region.format == VK_FORMAT_D32_SFLOAT
 		? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
 	if (region.aspectMask != expectedAspect)
@@ -142,10 +149,10 @@ void RecordBeforeBufferRead(VkCommandBuffer commandBuffer, VkBuffer buffer)
 		VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
 }
 
-VkBufferImageCopy MakeBufferImageCopy(const ExternalImageCopyRegion& region)
+VkBufferImageCopy MakeBufferImageCopy(const ExternalImageCopyRegion& region, std::uint64_t offset)
 {
 	VkBufferImageCopy copy{};
-	copy.bufferOffset = 0;
+	copy.bufferOffset = offset;
 	copy.bufferRowLength = 0;
 	copy.bufferImageHeight = 0;
 	copy.imageSubresource.aspectMask = region.aspectMask;
@@ -178,15 +185,19 @@ ExternalBuffer::ExternalBuffer(VkDevice device, VkPhysicalDevice physicalDevice,
 	ValidateBackendSelection(m_selection);
 
 	const bool cudaPath = m_selection.backend == Backend::CUDA;
+	const bool metalPath = m_selection.backend == Backend::Metal;
+	if (metalPath && !platform::VulkanExternalMemoryConfigurationReady())
+		throw std::runtime_error(kMetalConfigurationError);
+	const bool externalPath = cudaPath || metalPath;
 	VkExternalMemoryHandleTypeFlagBits handleType = detail::kNoExternalHandleType;
 	VkExternalMemoryBufferCreateInfo externalBufferInfo{
 		VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
-	if (cudaPath)
+	if (externalPath)
 	{
 		const VulkanInteropPlan plan = QueryVulkanInterop(physicalDevice);
-		if (!detail::HasTransferExport(plan))
+		if (plan.backend != m_selection.backend || !detail::HasTransferExport(plan))
 			throw std::runtime_error(
-				"Vulkan external-memory export is unavailable for the selected CUDA backend");
+				"Vulkan external-memory export is unavailable for the selected backend");
 		handleType = plan.externalHandleType;
 		externalBufferInfo.handleTypes =
 			static_cast<VkExternalMemoryHandleTypeFlags>(handleType);
@@ -205,7 +216,7 @@ ExternalBuffer::ExternalBuffer(VkDevice device, VkPhysicalDevice physicalDevice,
 		bufferInfo.size = static_cast<VkDeviceSize>(m_byteSize);
 		bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 		bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-		if (cudaPath)
+		if (externalPath)
 			bufferInfo.pNext = &externalBufferInfo;
 		if (vkCreateBuffer(m_device, &bufferInfo, nullptr, &buffer) != VK_SUCCESS)
 			throw std::runtime_error("Failed to create external transport buffer");
@@ -220,7 +231,7 @@ ExternalBuffer::ExternalBuffer(VkDevice device, VkPhysicalDevice physicalDevice,
 			VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO};
 		VkMemoryAllocateInfo allocateInfo{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
 		allocateInfo.allocationSize = requirements.size;
-		if (!cudaPath)
+		if (!externalPath)
 		{
 			allocateInfo.memoryTypeIndex = SelectMemoryType(physicalDevice,
 				requirements.memoryTypeBits,
@@ -229,8 +240,12 @@ ExternalBuffer::ExternalBuffer(VkDevice device, VkPhysicalDevice physicalDevice,
 		}
 		else
 		{
-			allocateInfo.memoryTypeIndex = SelectMemoryType(physicalDevice,
-				requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
+			// MTLBuffer.contents is available only for shared (host-visible) storage.
+			allocateInfo.memoryTypeIndex = metalPath
+				? SelectMemoryType(physicalDevice, requirements.memoryTypeBits,
+					VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+				: SelectMemoryType(physicalDevice, requirements.memoryTypeBits,
+					VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
 			dedicatedInfo.buffer = buffer;
 			exportInfo.handleTypes =
 				static_cast<VkExternalMemoryHandleTypeFlags>(handleType);
@@ -241,7 +256,7 @@ ExternalBuffer::ExternalBuffer(VkDevice device, VkPhysicalDevice physicalDevice,
 			throw std::runtime_error("Failed to allocate external transport memory");
 		if (vkBindBufferMemory(m_device, buffer, memory, 0) != VK_SUCCESS)
 			throw std::runtime_error("Failed to bind external transport buffer memory");
-		if (!cudaPath)
+		if (!externalPath)
 		{
 			if (vkMapMemory(m_device, memory, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS)
 				throw std::runtime_error("Failed to map external transport buffer memory");
@@ -250,6 +265,14 @@ ExternalBuffer::ExternalBuffer(VkDevice device, VkPhysicalDevice physicalDevice,
 		else
 		{
 			exportedHandle = platform::ExportVulkanMemoryHandle(m_device, memory, handleType);
+			if (metalPath)
+			{
+				const platform::MetalBufferInfo info = platform::RetainMetalBuffer(exportedHandle);
+				platform::ReleaseMetalBuffer(exportedHandle);
+				if (!info.length || info.length < m_byteSize)
+					throw std::runtime_error("Exported Metal buffer has invalid length");
+				allocationSize = info.length;
+			}
 		}
 	}
 	catch (...)
@@ -264,7 +287,12 @@ ExternalBuffer::ExternalBuffer(VkDevice device, VkPhysicalDevice physicalDevice,
 	m_isMapped = isMapped;
 	m_allocationSize = allocationSize;
 	m_exportedHandle = exportedHandle;
-	if (cudaPath)
+	if (metalPath)
+	{
+		m_view = ExternalMemoryView{ExternalMemoryKind::MetalBuffer,
+			m_exportedHandle, m_allocationSize, 0};
+	}
+	else if (cudaPath)
 	{
 		m_view = ExternalMemoryView{
 			ExternalMemoryKind::OpaqueHandle, m_exportedHandle, m_allocationSize};
@@ -293,6 +321,80 @@ ExternalBuffer::ExternalBuffer(VkDevice device, VkPhysicalDevice physicalDevice,
 	}
 }
 
+ExternalBuffer::ExternalBuffer(VkDevice device, VkPhysicalDevice physicalDevice,
+	const BackendSelection& selection, const ExternalMemoryView& imported,
+	std::uint64_t byteSize, std::uint64_t generation, const char* debugName)
+	: m_device(device)
+	, m_byteSize(byteSize)
+	, m_offset(imported.offset)
+	, m_generation(generation)
+	, m_view(imported)
+	, m_selection(selection)
+{
+	if (!device || !physicalDevice || !generation || selection.backend != Backend::Metal ||
+		selection.deviceIndex < 0 || imported.kind != ExternalMemoryKind::MetalBuffer ||
+		!imported.nativeHandle || !imported.allocationSize || !byteSize ||
+		imported.offset > std::numeric_limits<std::uint64_t>::max() - byteSize ||
+		imported.offset + byteSize > imported.allocationSize)
+		throw std::invalid_argument("Invalid Metal external buffer import");
+	ValidateBackendSelection(selection);
+	if (!platform::VulkanExternalMemoryConfigurationReady())
+		throw std::runtime_error(kMetalConfigurationError);
+	const VulkanInteropPlan plan = QueryVulkanInterop(physicalDevice);
+	const platform::VulkanExternalMemoryPlatform capability =
+		platform::VulkanExternalMemoryForPlatform();
+	if (plan.backend != Backend::Metal || !plan.externalMemory || !plan.externalImport ||
+		plan.externalHandleType != capability.handleType || capability.backend != Backend::Metal)
+		throw std::runtime_error("Vulkan Metal external-memory import is unavailable");
+	// The caller's declared size and selection are not trustworthy. Hold the
+	// Objective-C object alive through the Vulkan import and release on every path.
+	const auto registryIDs = platform::ListMetalDeviceRegistryIDs();
+	if (static_cast<std::size_t>(selection.deviceIndex) >= registryIDs.size())
+		throw std::invalid_argument("Selected Metal device index is unavailable");
+	const auto metadata = platform::RetainMetalBuffer(imported.nativeHandle);
+	const auto release = [](std::uint64_t* handle)
+	{
+		platform::ReleaseMetalBuffer(*handle);
+	};
+	std::uint64_t retainedHandle = imported.nativeHandle;
+	const std::unique_ptr<std::uint64_t, decltype(release)> retained(&retainedHandle, release);
+	if (metadata.length < imported.allocationSize)
+		throw std::invalid_argument("Metal buffer allocation size exceeds native buffer length");
+	if (metadata.deviceRegistryID != registryIDs[selection.deviceIndex])
+		throw std::invalid_argument("Metal buffer device does not match selected device");
+	VkBuffer buffer = VK_NULL_HANDLE;
+	VkDeviceMemory memory = VK_NULL_HANDLE;
+	void* mapped = nullptr;
+	bool isMapped = false;
+	std::uint64_t exportedHandle = 0;
+	try
+	{
+		VkExternalMemoryBufferCreateInfo externalInfo{
+			VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
+		externalInfo.handleTypes = capability.handleType;
+		VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+		bufferInfo.pNext = &externalInfo;
+		bufferInfo.size = imported.allocationSize;
+		bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+		bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+		if (vkCreateBuffer(device, &bufferInfo, nullptr, &buffer) != VK_SUCCESS)
+			throw std::runtime_error("Failed to create imported Metal transport buffer");
+		memory = platform::ImportVulkanMemoryHandle(device, physicalDevice, buffer,
+			capability.handleType, imported.nativeHandle, imported.allocationSize);
+		if (vkBindBufferMemory(device, buffer, memory, 0) != VK_SUCCESS)
+			throw std::runtime_error("Failed to bind imported Metal transport buffer");
+	}
+	catch (...)
+	{
+		ReleaseResources(device, buffer, memory, mapped, isMapped, exportedHandle);
+		throw;
+	}
+	m_buffer = buffer;
+	m_memory = memory;
+	m_allocationSize = imported.allocationSize;
+	(void)debugName;
+}
+
 ExternalBuffer::~ExternalBuffer()
 {
 	ReleaseResources(m_device, m_buffer, m_memory, m_mapped, m_isMapped, m_exportedHandle);
@@ -306,6 +408,7 @@ ExternalBuffer::ExternalBuffer(ExternalBuffer&& other) noexcept
 	, m_isMapped(std::exchange(other.m_isMapped, false))
 	, m_allocationSize(std::exchange(other.m_allocationSize, 0))
 	, m_byteSize(std::exchange(other.m_byteSize, 0))
+	, m_offset(std::exchange(other.m_offset, 0))
 	, m_generation(std::exchange(other.m_generation, 0))
 	, m_exportedHandle(std::exchange(other.m_exportedHandle, 0))
 	, m_view(std::exchange(other.m_view, ExternalMemoryView{}))
@@ -325,6 +428,7 @@ ExternalBuffer& ExternalBuffer::operator=(ExternalBuffer&& other) noexcept
 		m_isMapped = std::exchange(other.m_isMapped, false);
 		m_allocationSize = std::exchange(other.m_allocationSize, 0);
 		m_byteSize = std::exchange(other.m_byteSize, 0);
+		m_offset = std::exchange(other.m_offset, 0);
 		m_generation = std::exchange(other.m_generation, 0);
 		m_exportedHandle = std::exchange(other.m_exportedHandle, 0);
 		m_view = std::exchange(other.m_view, ExternalMemoryView{});
@@ -353,14 +457,19 @@ std::uint64_t ExternalBuffer::ByteSize() const
 	return m_byteSize;
 }
 
+std::uint64_t ExternalBuffer::Offset() const
+{
+	return m_offset;
+}
+
 void ExternalBuffer::RecordImageToBuffer(VkCommandBuffer commandBuffer,
 	const ExternalImageCopyRegion& source)
 {
 	if (!m_buffer)
 		throw std::invalid_argument("External buffer is not allocated");
-	ValidateImageCopyRegion(commandBuffer, source, m_byteSize);
+	ValidateImageCopyRegion(commandBuffer, source, m_byteSize, m_offset);
 	RecordBeforeBufferWrite(commandBuffer, m_buffer);
-	const VkBufferImageCopy copy = MakeBufferImageCopy(source);
+	const VkBufferImageCopy copy = MakeBufferImageCopy(source, m_offset);
 	vkCmdCopyImageToBuffer(commandBuffer, source.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
 		m_buffer, 1, &copy);
 	RecordAfterBufferWrite(commandBuffer, m_buffer);
@@ -371,9 +480,9 @@ void ExternalBuffer::RecordBufferToImage(VkCommandBuffer commandBuffer,
 {
 	if (!m_buffer)
 		throw std::invalid_argument("External buffer is not allocated");
-	ValidateImageCopyRegion(commandBuffer, destination, m_byteSize);
+	ValidateImageCopyRegion(commandBuffer, destination, m_byteSize, m_offset);
 	RecordBeforeBufferRead(commandBuffer, m_buffer);
-	const VkBufferImageCopy copy = MakeBufferImageCopy(destination);
+	const VkBufferImageCopy copy = MakeBufferImageCopy(destination, m_offset);
 	vkCmdCopyBufferToImage(commandBuffer, m_buffer, destination.image,
 		VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
 }
@@ -394,7 +503,7 @@ void ExternalBuffer::RecordBufferToBuffer(VkCommandBuffer commandBuffer,
 	RecordBeforeBufferWrite(commandBuffer, m_buffer);
 	VkBufferCopy copy{};
 	copy.srcOffset = sourceOffset;
-	copy.dstOffset = 0;
+	copy.dstOffset = m_offset;
 	copy.size = byteCount;
 	vkCmdCopyBuffer(commandBuffer, sourceBuffer, m_buffer, 1, &copy);
 	RecordAfterBufferWrite(commandBuffer, m_buffer);

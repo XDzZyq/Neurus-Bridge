@@ -11,7 +11,9 @@ cmake --install build/native --config Release --prefix build/install
 
 When `CUDAToolkit` is found on Windows or Linux, CMake also builds the optional
 `neurus_bridge_cuda` target (`NeurusBridge::CUDA`); Core remains CUDA-free and
-Vulkan-free. The optional Vulkan external-transport target
+Vulkan-free. Core includes the CPU provider and registry; the optional CUDA
+target supplies its UUID probe and provider when linked, without propagating
+backend-specific compile definitions. The optional Vulkan external-transport target
 (`NeurusBridge::Vulkan`) uses the Vulkan C SDK headers and loader:
 
 ```sh
@@ -22,14 +24,53 @@ cmake --build build/vulkan --config Release
 On Linux with the LunarG SDK layout, `VULKAN_SDK/lib/VulkanLoader/lib/libvulkan.so`
 is used when `FindVulkan` cannot locate the loader itself.
 
+On macOS, `NeurusBridge::Metal` is built independently of Vulkan and links the
+Metal framework; it supplies the Metal probe and provider when linked. Core
+remains Vulkan/Torch-free. With Vulkan enabled,
+`NeurusBridge::Vulkan` requires a Vulkan SDK and a MoltenVK ICD exposing
+`VK_EXT_external_memory_metal` and exportable/importable MTLBuffer transfer
+memory. For example:
+
+```sh
+export VULKAN_SDK=/path/to/VulkanSDK/macOS
+export MVK_CONFIG_USE_MTLHEAP=0  # required before Vulkan initialization on MoltenVK 1.4.1
+cmake -S . -B build/native -DNEURUS_BRIDGE_BUILD_VULKAN=ON -DNEURUS_BRIDGE_BUILD_PYTHON=OFF
+cmake --build build/native
+VK_ICD_FILENAMES="$VULKAN_SDK/share/vulkan/icd.d/MoltenVK_icd.json" \
+  ctest --test-dir build/native --output-on-failure
+cmake --install build/native --prefix build/install
+cmake -S tests/cmake_consumer -B build/consumer \
+  -DCMAKE_PREFIX_PATH="$PWD/build/install"
+cmake --build build/consumer
+ctest --test-dir build/consumer --output-on-failure
+```
+
+MoltenVK 1.4.1's MTLHeap mode creates per-buffer resources distinct from the
+allocation-wide MTLBuffer handle used for external memory. The host must set
+`MVK_CONFIG_USE_MTLHEAP=0` (or `NEVER`, case-insensitive) **before Vulkan
+initialization**. Bridge checks this declared environment precondition (not
+the effective driver configuration); programmatic `vkSetMoltenVKConfigurationMVK`
+alone is not recognized. Without it, Metal interop plans report no external
+memory and direct import/export throws
+`Metal/Vulkan external memory requires MVK_CONFIG_USE_MTLHEAP=0 before Vulkan initialization.`
+CTest sets `0` for the positive `bridge_metal_interop` and `1` for the explicit
+`bridge_metal_config_rejected` test. Both are expected to pass; the positive
+test verifies Vulkan transfer and Metal GPU blits in both directions.
+
 Consumers can use `add_subdirectory` or the installed package:
 
 ```cmake
 find_package(NeurusBridge CONFIG REQUIRED)
 target_link_libraries(my_target PRIVATE NeurusBridge::Core)          # CPU/DLPack/services
 target_link_libraries(my_target PRIVATE NeurusBridge::CUDA)          # optional CUDA imports
+target_link_libraries(my_target PRIVATE NeurusBridge::Metal)         # Apple Metal imports
 target_link_libraries(my_target PRIVATE NeurusBridge::Vulkan)        # optional transport
 ```
+
+`NeurusBridge::CUDA` and `NeurusBridge::Metal` are interface targets that link
+their backend archives with `WHOLE_ARCHIVE` so their providers register at
+static initialization. Core probes only registered providers; linking Core
+alone provides CPU selection and imports.
 
 ## Python development
 

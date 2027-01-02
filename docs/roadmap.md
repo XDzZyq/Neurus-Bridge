@@ -23,12 +23,21 @@
    barriers, command submission and host waits; Bridge owns external transport
    allocations, copy commands, internal-buffer barriers and pooling. Host waits
    serialize Vulkan and CUDA.
-4. **Asynchronous synchronization:** external timelines, ownership transfers,
+  4. **Metal/MPS buffer sharing (supported with host precondition):** Apple-only
+     Metal backend, Vulkan LUID matching, bidirectional MTLBuffer import/export,
+     DLPack byte-offset leases and host-driven synchronization. On MoltenVK 1.4.1
+     the host sets `MVK_CONFIG_USE_MTLHEAP=0` (or `NEVER`) before Vulkan initialization;
+     Bridge checks this declared environment precondition, not the effective
+     configuration, and rejects interop otherwise. `vkSetMoltenVKConfigurationMVK`
+     alone does not satisfy the guard. Native Vulkan-transfer/Metal-GPU-blit
+     round-trips pass with heap use disabled. External `VkImage` binding and
+     external semaphores remain unsupported.
+ 5. **Asynchronous synchronization:** external timelines, ownership transfers,
    submission segments, failed invocation recovery, generation/lease retirement.
-5. **Neurus integration (implemented):** pin the independently published bridge under
+ 6. **Neurus integration (implemented):** pin the independently published bridge under
    Neurus-Lib, prepare Python environment, publish neural definitions, integrate
    runtime nodes and expose authoring via Editor operations.
-6. **Additional backends and optimization:** MPS staging/native-sharing research,
+ 7. **Additional backends and optimization:** MPS staging/native-sharing compatibility,
    bounded reusable frame slots, model preparation/reload and performance metrics.
 
 Remaining GPU coverage includes resize/reload/removal/shutdown tests and

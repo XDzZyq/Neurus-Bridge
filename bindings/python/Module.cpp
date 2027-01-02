@@ -1,11 +1,10 @@
+#include "bindings/python/PythonBackend.hpp"
+#include "backends/BackendProvider.hpp"
 #include "neurus_bridge/Backend.hpp"
 #include "neurus_bridge/ExternalMemory.hpp"
 #include "neurus_bridge/ExternalTensor.hpp"
 #include "neurus_bridge/Import.hpp"
 #include "neurus_bridge/NeurusBridge.hpp"
-#ifdef NEURUS_BRIDGE_WITH_CUDA
-#include "neurus_bridge/CUDA.hpp"
-#endif
 
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
@@ -13,6 +12,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -26,6 +26,7 @@ namespace {
 
 constexpr int kDLPackCPUDeviceType = static_cast<int>(kDLCPU);
 constexpr int kDLPackCUDADeviceType = static_cast<int>(kDLCUDA);
+constexpr int kDLPackMetalDeviceType = static_cast<int>(kDLMetal);
 
 DeviceUUID ParseDeviceUUID(const py::bytes& uuid)
 {
@@ -37,13 +38,32 @@ DeviceUUID ParseDeviceUUID(const py::bytes& uuid)
 	return value;
 }
 
+VulkanDeviceIdentity ParseDeviceIdentity(const py::bytes& UUID, const py::object& LUID)
+{
+	VulkanDeviceIdentity identity{};
+	identity.uuid = ParseDeviceUUID(UUID);
+	if (!LUID.is_none())
+	{
+		if (!py::isinstance<py::bytes>(LUID))
+			throw py::type_error("Vulkan device LUID must be bytes");
+		const std::string bytes = LUID.cast<py::bytes>();
+		if (bytes.size() != identity.luid.size())
+			throw py::value_error("Vulkan device LUID must have 8 bytes");
+		std::memcpy(identity.luid.data(), bytes.data(), identity.luid.size());
+		identity.luidValid = true;
+	}
+	return identity;
+}
+
 ExternalMemoryKind ParseMemoryKind(const std::string& kind)
 {
 	if (kind == "opaque")
 		return ExternalMemoryKind::OpaqueHandle;
 	if (kind == "host")
 		return ExternalMemoryKind::HostPointer;
-	throw py::value_error("External memory kind must be 'opaque' or 'host'");
+	if (kind == "metal")
+		return ExternalMemoryKind::MetalBuffer;
+	throw py::value_error("External memory kind must be 'opaque', 'host' or 'metal'");
 }
 
 py::capsule ExportLegacyCapsule(DLManagedTensor* tensor)
@@ -121,6 +141,8 @@ std::pair<int, int> ExternalTensorDevice(const ExternalTensor& tensor)
 			throw std::runtime_error("CUDA external tensor has an invalid device index");
 		return {kDLPackCUDADeviceType, tensor.Device()};
 	}
+	if (tensor.Backend() == "metal")
+		return {kDLPackMetalDeviceType, tensor.Device()};
 	throw std::runtime_error("Unsupported external tensor backend: " + tensor.Backend());
 }
 
@@ -159,15 +181,6 @@ py::capsule exportExternalTensor(const ExternalTensor& tensor, py::object stream
 	return ExportLegacyCapsule(tensor.ExportDLPack());
 }
 
-std::optional<BackendSelection> ResolveSelection(BackendPreference preference,
-	const DeviceUUID& deviceUUID)
-{
-#ifdef NEURUS_BRIDGE_WITH_CUDA
-	return SelectBackend(preference, deviceUUID);
-#else
-	return ResolveBackend(preference, deviceUUID, std::nullopt);
-#endif
-}
 
 } // namespace
 
@@ -203,8 +216,9 @@ PYBIND11_MODULE(_native, module)
 			py::arg("max_version") = py::none(), py::arg("dl_device") = py::none(),
 			py::arg("copy") = py::none());
 
-	py::class_<BackendSelection>(module, "BackendSelection",
-		"A resolved accelerator backend for a Vulkan device UUID.")
+	py::class_<BackendSelection> backendSelection(module, "BackendSelection",
+		"A resolved accelerator backend for a Vulkan device UUID.");
+	backendSelection
 		.def_property_readonly("name", [](const BackendSelection& selection)
 		{
 			return std::string(BackendName(selection.backend));
@@ -215,12 +229,12 @@ PYBIND11_MODULE(_native, module)
 		})
 		.def("import_external_memory", [](const BackendSelection& selection, std::uintptr_t handle,
 			std::size_t allocationSize, std::vector<int64_t> shape, const std::string& dtype,
-			const std::string& kind) -> py::object
+			const std::string& kind, std::size_t offset) -> py::object
 		{
 			const auto memoryKind = ParseMemoryKind(kind);
 			auto spec = TensorSpec{std::move(shape), ParseDType(dtype)};
 			const ExternalMemoryView view{memoryKind, static_cast<std::uint64_t>(handle),
-				static_cast<std::uint64_t>(allocationSize)};
+				static_cast<std::uint64_t>(allocationSize), static_cast<std::uint64_t>(offset)};
 			try
 			{
 				return py::cast(ImportExternalMemory(selection, view, std::move(spec)));
@@ -230,27 +244,24 @@ PYBIND11_MODULE(_native, module)
 				throw py::value_error(error.what());
 			}
 		}, py::arg("handle"), py::arg("allocation_size"), py::arg("shape"), py::arg("dtype"),
-		   py::arg("kind"),
-		   "Import an external allocation as a DLPack tensor; kind is 'opaque' for CUDA or 'host' for CPU.")
+		   py::arg("kind"), py::arg("offset") = 0,
+		   "Import an external allocation as a DLPack tensor; kind is 'opaque' for CUDA, 'host' for CPU, or 'metal' for Metal.")
 		.def("synchronize", [](const BackendSelection& selection)
 		{
 			Synchronize(selection);
 		}, "Wait for queued accelerator work before Vulkan reuses the buffers; no-op on CPU.");
+	neurus::bridge::python::RegisterPythonBackends(module, backendSelection);
 
-	module.def("select_backend", [](const std::string& preference, py::bytes uuid) -> py::object
+	module.def("select_backend", [](const std::string& preference, py::bytes UUID, py::object LUID) -> py::object
 	{
 		const auto parsed = ParseBackendPreference(preference);
-		const auto deviceUUID = ParseDeviceUUID(uuid);
-		const auto resolved = ResolveSelection(parsed, deviceUUID);
+		const auto identity = ParseDeviceIdentity(UUID, LUID);
+		const auto resolved = SelectBackend(parsed, identity);
 		if (!resolved)
 			return py::none();
 		return py::cast(*resolved);
-	}, py::arg("preference"), py::arg("uuid"),
-	   "Resolve the backend for a Vulkan device UUID, or None when a forced CUDA preference is unavailable.");
+	}, py::arg("preference"), py::arg("uuid"), py::arg("luid") = py::none(),
+	   "Resolve the backend for a Vulkan device UUID and optional LUID, or None when a forced accelerator is unavailable.");
 
-#ifdef NEURUS_BRIDGE_WITH_CUDA
-	module.attr("external_memory_backend") = "cuda";
-#else
-	module.attr("external_memory_backend") = "cpu";
-#endif
+	module.attr("external_memory_backend") = std::string(backends::ExternalMemoryBackendName());
 }

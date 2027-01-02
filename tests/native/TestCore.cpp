@@ -10,6 +10,7 @@
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 using namespace neurus::bridge;
@@ -27,6 +28,18 @@ void rejects(Function function)
 {
 	try { function(); }
 	catch (const Exception&) { return; }
+	throw std::runtime_error("Expected exception was not raised");
+}
+
+template<class Exception, class Function>
+void rejectsWithMessage(Function function, const char* message)
+{
+	try { function(); }
+	catch (const Exception& error)
+	{
+		require(std::string_view(error.what()) == message, "Unexpected exception message");
+		return;
+	}
 	throw std::runtime_error("Expected exception was not raised");
 }
 
@@ -66,6 +79,7 @@ void checkBackendNames()
 	require(ParseBackendPreference("auto") == BackendPreference::Automatic, "auto preference");
 	require(ParseBackendPreference("cpu") == BackendPreference::CPU, "cpu preference");
 	require(ParseBackendPreference("cuda") == BackendPreference::CUDA, "cuda preference");
+	require(ParseBackendPreference("metal") == BackendPreference::Metal, "metal preference");
 	require(TryParseBackendPreference("auto") == BackendPreference::Automatic, "try auto preference");
 	require(TryParseBackendPreference("cpu") == BackendPreference::CPU, "try cpu preference");
 	require(TryParseBackendPreference("cuda") == BackendPreference::CUDA, "try cuda preference");
@@ -75,10 +89,13 @@ void checkBackendNames()
 	require(BackendPreferenceName(BackendPreference::Automatic) == "auto", "auto name");
 	require(BackendPreferenceName(BackendPreference::CPU) == "cpu", "cpu name");
 	require(BackendPreferenceName(BackendPreference::CUDA) == "cuda", "cuda name");
+	require(BackendPreferenceName(BackendPreference::Metal) == "metal", "metal name");
 	require(ParseBackend("cpu") == Backend::CPU, "cpu backend");
 	require(ParseBackend("cuda") == Backend::CUDA, "cuda backend");
+	require(ParseBackend("metal") == Backend::Metal, "metal backend");
 	require(BackendName(Backend::CPU) == "cpu", "cpu backend name");
 	require(BackendName(Backend::CUDA) == "cuda", "cuda backend name");
+	require(BackendName(Backend::Metal) == "metal", "metal backend name");
 	rejects<std::invalid_argument>([] { ParseBackendPreference("unknown"); });
 	rejects<std::invalid_argument>([] { ParseBackend("unknown"); });
 }
@@ -89,6 +106,19 @@ void checkBackendResolution()
 	for (std::uint8_t i = 0; i < uuid.size(); ++i)
 		uuid[i] = static_cast<std::uint8_t>(i + 1);
 	const BackendSelection cuda{Backend::CUDA, 2, uuid};
+	const BackendSelection metal{Backend::Metal, 1, uuid};
+	require(ResolveBackend(BackendPreference::Automatic, uuid, std::nullopt, metal) == metal,
+		"Automatic preference must select Metal when CUDA is unavailable");
+	require(ResolveBackend(BackendPreference::Automatic, uuid, cuda, metal) == cuda,
+		"Automatic preference must prefer CUDA over Metal");
+	require(!ResolveBackend(BackendPreference::Metal, uuid, std::nullopt, std::nullopt),
+		"Forced Metal must be unavailable without a matching device");
+	require(!ResolveBackend(BackendPreference::CUDA, uuid, std::nullopt, metal),
+		"Forced CUDA must not select Metal");
+	require(ResolveBackend(BackendPreference::Metal, uuid, cuda, metal) == metal,
+		"Forced Metal must select Metal even when CUDA is available");
+	require(ResolveBackend(BackendPreference::CPU, uuid, cuda, metal) ==
+		BackendSelection{Backend::CPU, 0, uuid}, "Forced CPU must ignore accelerators");
 
 	const auto cpu = ResolveBackend(BackendPreference::CPU, uuid, cuda);
 	require(cpu && cpu->backend == Backend::CPU && cpu->deviceIndex == 0 &&
@@ -118,6 +148,12 @@ void checkBackendResolution()
 		"SelectBackend Automatic must fall back to CPU for an absent device UUID");
 	require(!SelectBackend(BackendPreference::CUDA, absent),
 		"SelectBackend CUDA must be unavailable for an absent device UUID");
+	require(!SelectBackend(BackendPreference::Metal, VulkanDeviceIdentity{uuid, {}, false}),
+		"Metal selection requires a valid LUID");
+	require(!SelectBackend(BackendPreference::Metal, VulkanDeviceIdentity{uuid, {}, true}),
+		"Core-only Metal selection must fail even with a valid LUID");
+	require(!SelectBackend(BackendPreference::Metal, uuid),
+		"Legacy UUID selection cannot identify Metal devices");
 }
 
 void checkBackendSelectionValidation()
@@ -138,6 +174,11 @@ void checkBackendSelectionValidation()
 	ValidateBackendSelection(BackendSelection{Backend::CPU, 0, uuidA});
 	ValidateBackendSelection(BackendSelection{Backend::CUDA, 0, uuidA});
 	ValidateBackendSelection(BackendSelection{Backend::CUDA, 2, uuidA});
+	ValidateBackendSelection(BackendSelection{Backend::Metal, 0, uuidA});
+	rejects<std::invalid_argument>([]
+	{
+		ValidateBackendSelection(BackendSelection{Backend::Metal, -1, DeviceUUID{}});
+	});
 	rejects<std::invalid_argument>([]
 	{
 		ValidateBackendSelection(BackendSelection{Backend::CPU, 1, DeviceUUID{}});
@@ -148,7 +189,7 @@ void checkBackendSelectionValidation()
 	});
 	rejects<std::invalid_argument>([]
 	{
-		ValidateBackendSelection(BackendSelection{static_cast<Backend>(2), 0, DeviceUUID{}});
+		ValidateBackendSelection(BackendSelection{static_cast<Backend>(99), 0, DeviceUUID{}});
 	});
 }
 
@@ -182,6 +223,8 @@ void checkExternalTensorCPU()
 		legacy->dl_tensor.device.device_id == 0, "Incorrect CPU export device");
 	require(legacy->dl_tensor.ndim == 2 && legacy->dl_tensor.strides[0] == 3 &&
 		legacy->dl_tensor.strides[1] == 1, "Incorrect CPU export strides");
+	require(legacy->dl_tensor.byte_offset == 0 && tensor.ByteOffset() == 0,
+		"Default external tensor byte offset must be zero");
 	static_cast<float*>(legacy->dl_tensor.data)[4] = 3.0f;
 	require(host[4] == 3.0f, "CPU export must write through to host memory");
 	legacy->deleter(legacy);
@@ -193,7 +236,20 @@ void checkExternalTensorCPU()
 		versioned->flags == 0, "Incorrect CPU external versioned export");
 	require(versioned->dl_tensor.device.device_type == kDLCPU &&
 		versioned->dl_tensor.device.device_id == 0, "Incorrect versioned CPU export device");
+	require(versioned->dl_tensor.byte_offset == 0,
+		"Default versioned external tensor byte offset must be zero");
 	versioned->deleter(versioned);
+	ExternalTensor offsetTensor(host.data(), kDLMetal, 0, {{2}, DType::Float32},
+		"metal", {}, 16);
+	require(offsetTensor.ByteOffset() == 16, "External tensor must retain its byte offset");
+	auto* offsetLegacy = offsetTensor.ExportDLPack();
+	require(offsetLegacy->dl_tensor.byte_offset == 16,
+		"Legacy export must retain external tensor byte offset");
+	offsetLegacy->deleter(offsetLegacy);
+	auto* offsetVersioned = offsetTensor.ExportDLPackVersioned();
+	require(offsetVersioned->dl_tensor.byte_offset == 16,
+		"Versioned export must retain external tensor byte offset");
+	offsetVersioned->deleter(offsetVersioned);
 }
 
 void checkExternalTensorLease()
@@ -292,19 +348,49 @@ void checkImportService()
 	const ExternalMemoryView opaqueView{ExternalMemoryKind::OpaqueHandle,
 		static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(host.data())),
 		static_cast<std::uint64_t>(sizeof(host))};
-	rejects<std::invalid_argument>([&]
+	rejectsWithMessage<std::invalid_argument>([&]
 	{
 		ImportExternalMemory(CPU, opaqueView, {{2, 3}, DType::Float32});
-	});
+	}, "CPU external-memory import requires kind='host'");
+	ExternalMemoryView offsetView = hostView;
+	offsetView.offset = 16;
+	rejectsWithMessage<std::invalid_argument>([&]
+	{
+		ImportExternalMemory(CPU, offsetView, {{2, 3}, DType::Float32});
+	}, "CPU external-memory import requires zero offset");
 	const BackendSelection CUDA{Backend::CUDA, 0, uuid};
-	rejects<std::invalid_argument>([&]
+	rejectsWithMessage<std::runtime_error>([&]
 	{
 		ImportExternalMemory(CUDA, hostView, {{2, 3}, DType::Float32});
-	});
+	}, "CUDA backend is not available in this build");
+	offsetView = opaqueView;
+	offsetView.offset = 16;
+	rejectsWithMessage<std::runtime_error>([&]
+	{
+		ImportExternalMemory(CUDA, offsetView, {{2, 3}, DType::Float32});
+	}, "CUDA backend is not available in this build");
+	const BackendSelection metal{Backend::Metal, 0, uuid};
+	rejectsWithMessage<std::runtime_error>([&]
+	{
+		ImportExternalMemory(metal, opaqueView, {{2, 3}, DType::Float32});
+	}, "Metal backend is not available in this build");
+	const ExternalMemoryView metalView{ExternalMemoryKind::MetalBuffer, 0, sizeof(host)};
+	rejectsWithMessage<std::runtime_error>([&]
+	{
+		ImportExternalMemory(metal, metalView, {{2, 3}, DType::Float32});
+	}, "Metal backend is not available in this build");
+	rejectsWithMessage<std::runtime_error>([&]
+	{
+		Synchronize(metal);
+	}, "Metal backend is not available in this build");
+	rejectsWithMessage<std::runtime_error>([&]
+	{
+		Synchronize(CUDA);
+	}, "CUDA backend is not available in this build");
 
 	const BackendSelection CPUInvalid{Backend::CPU, 1, uuid};
 	const BackendSelection CUDAInvalid{Backend::CUDA, -1, uuid};
-	const BackendSelection unknownBackend{static_cast<Backend>(2), 0, uuid};
+	const BackendSelection unknownBackend{static_cast<Backend>(99), 0, uuid};
 	rejects<std::invalid_argument>([&]
 	{
 		ImportExternalMemory(CPUInvalid, hostView, {{2, 3}, DType::Float32});
