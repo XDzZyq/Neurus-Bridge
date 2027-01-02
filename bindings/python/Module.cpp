@@ -219,32 +219,61 @@ public:
 		if (!capsule)
 			return;
 		py::gil_scoped_acquire GIL;
+		PyObject* incomingType = nullptr;
+		PyObject* incomingValue = nullptr;
+		PyObject* incomingTraceback = nullptr;
+		PyErr_Fetch(&incomingType, &incomingValue, &incomingTraceback);
 		PyObject* raw = capsule.ptr();
 		if (PyCapsule_IsValid(raw, "dltensor"))
 		{
 			auto* managed = static_cast<DLManagedTensor*>(PyCapsule_GetPointer(raw, "dltensor"));
 			if (PyCapsule_SetName(raw, "used_dltensor") == 0 && managed && managed->deleter)
-				managed->deleter(managed);
+			{
+				try { managed->deleter(managed); }
+				catch (const std::exception& error)
+				{
+					PyErr_SetString(PyExc_RuntimeError, error.what());
+					PyErr_WriteUnraisable(raw);
+				}
+				catch (...)
+				{
+					PyErr_SetString(PyExc_RuntimeError, "Metal DLPack deleter threw an unknown exception");
+					PyErr_WriteUnraisable(raw);
+				}
+			}
 		}
 		else if (PyCapsule_IsValid(raw, "dltensor_versioned"))
 		{
 			auto* managed = static_cast<DLManagedTensorVersioned*>(
 				PyCapsule_GetPointer(raw, "dltensor_versioned"));
 			if (PyCapsule_SetName(raw, "used_dltensor_versioned") == 0 && managed && managed->deleter)
-				managed->deleter(managed);
+			{
+				try { managed->deleter(managed); }
+				catch (const std::exception& error)
+				{
+					PyErr_SetString(PyExc_RuntimeError, error.what());
+					PyErr_WriteUnraisable(raw);
+				}
+				catch (...)
+				{
+					PyErr_SetString(PyExc_RuntimeError, "Metal DLPack deleter threw an unknown exception");
+					PyErr_WriteUnraisable(raw);
+				}
+			}
 		}
 		// Release the last Python reference while still holding the GIL.
 		capsule = py::object();
 		if (PyErr_Occurred())
-			PyErr_Clear();
+			PyErr_WriteUnraisable(Py_None);
+		PyErr_Restore(incomingType, incomingValue, incomingTraceback);
 	}
 
 	py::object capsule;
-	std::uint64_t handle;
-	std::uint64_t offset;
-	std::uint64_t allocationSize;
+	std::uint64_t handle = 0;
+	std::uint64_t offset = 0;
+	std::uint64_t allocationSize = 0;
 	TensorSpec spec;
-	int deviceIndex;
+	int deviceIndex = 0;
 };
 
 DType ParseDLPackDType(DLDataType dtype)
@@ -271,13 +300,23 @@ std::unique_ptr<MetalBufferExport> ExportMetalBuffer(const BackendSelection& sel
 	if (!PyCapsule_CheckExact(capsule.ptr()))
 		throw py::value_error("Metal tensor export requires a DLPack capsule");
 	const DLTensor* dlTensor = nullptr;
-	if (PyCapsule_IsValid(capsule.ptr(), "dltensor"))
-		dlTensor = &static_cast<DLManagedTensor*>(PyCapsule_GetPointer(capsule.ptr(), "dltensor"))->dl_tensor;
-	else if (PyCapsule_IsValid(capsule.ptr(), "dltensor_versioned"))
-		dlTensor = &static_cast<DLManagedTensorVersioned*>(
-			PyCapsule_GetPointer(capsule.ptr(), "dltensor_versioned"))->dl_tensor;
-	else
+	if (!PyCapsule_IsValid(capsule.ptr(), "dltensor") &&
+		!PyCapsule_IsValid(capsule.ptr(), "dltensor_versioned"))
 		throw py::value_error("Metal tensor export requires a dltensor or dltensor_versioned capsule");
+	// Take ownership before validation: any later failure must delete the managed tensor.
+	auto exported = std::make_unique<MetalBufferExport>(std::move(capsule), 0, 0, 0,
+		TensorSpec{}, selection.deviceIndex);
+	if (PyCapsule_IsValid(exported->capsule.ptr(), "dltensor"))
+		dlTensor = &static_cast<DLManagedTensor*>(
+			PyCapsule_GetPointer(exported->capsule.ptr(), "dltensor"))->dl_tensor;
+	else
+	{
+		auto* managed = static_cast<DLManagedTensorVersioned*>(
+			PyCapsule_GetPointer(exported->capsule.ptr(), "dltensor_versioned"));
+		if (managed->version.major != DLPACK_MAJOR_VERSION)
+			throw py::value_error("Metal tensor export has incompatible DLPack major version");
+		dlTensor = &managed->dl_tensor;
+	}
 	if (dlTensor->device.device_type != kDLMetal || dlTensor->device.device_id != selection.deviceIndex)
 		throw py::value_error("Metal tensor export capsule device does not match selected device");
 	if (dlTensor->ndim < 0 || dlTensor->ndim > 32 || (dlTensor->ndim && !dlTensor->shape))
@@ -296,8 +335,11 @@ std::unique_ptr<MetalBufferExport> ExportMetalBuffer(const BackendSelection& sel
 	const auto length = MetalBufferLength(handle);
 	if (dlTensor->byte_offset > length || byteSize > length - dlTensor->byte_offset)
 		throw py::value_error("Metal tensor export exceeds buffer length");
-	return std::make_unique<MetalBufferExport>(std::move(capsule), handle,
-		dlTensor->byte_offset, length, std::move(spec), selection.deviceIndex);
+	exported->handle = handle;
+	exported->offset = dlTensor->byte_offset;
+	exported->allocationSize = length;
+	exported->spec = std::move(spec);
+	return exported;
 }
 #endif
 

@@ -1,4 +1,5 @@
 import gc
+import ctypes
 import subprocess
 import sys
 
@@ -229,6 +230,7 @@ def _metal_selection():
     finally:
         core_foundation = ctypes.CDLL(ctypes.util.find_library("CoreFoundation"))
         core_foundation.CFRelease.argtypes = [ctypes.c_void_p]
+        core_foundation.CFRelease.restype = None
         core_foundation.CFRelease(device)
     if not registry_id:
         pytest.skip("Metal device registry ID is unavailable")
@@ -331,14 +333,104 @@ def test_metal_buffer_export_versioned_capsule():
             return tensor.__dlpack_device__()
 
         def __dlpack__(self):
-            return tensor.__dlpack__(max_version=(1, 0))
+            try:
+                capsule = tensor.__dlpack__(max_version=(1, 0))
+            except TypeError as error:
+                pytest.skip(f"This PyTorch version does not support versioned MPS DLPack: {error}")
+            capsule_api = ctypes.pythonapi.PyCapsule_GetName
+            capsule_api.argtypes = [ctypes.py_object]
+            capsule_api.restype = ctypes.c_char_p
+            assert capsule_api(capsule) == b"dltensor_versioned"
+            return capsule
 
-    try:
-        exported = selection.export_metal_buffer(VersionedMetalProducer())
-    except TypeError:
-        pytest.skip("This PyTorch version does not support versioned MPS DLPack")
+    exported = selection.export_metal_buffer(VersionedMetalProducer())
     assert exported.byte_size == 16
     assert exported.handle == tensor.data_ptr()
+
+
+@pytest.mark.parametrize("versioned", [False, True])
+@pytest.mark.parametrize("invalid", [False, True])
+def test_metal_buffer_export_deletes_capsule_once(versioned, invalid):
+    selection = _metal_selection()
+    tensor = torch.arange(4, device="mps", dtype=torch.float32)
+    counter = []
+    capsules = []
+
+    class Device(ctypes.Structure):
+        _fields_ = [("device_type", ctypes.c_int), ("device_id", ctypes.c_int)]
+
+    class DType(ctypes.Structure):
+        _fields_ = [("code", ctypes.c_uint8), ("bits", ctypes.c_uint8), ("lanes", ctypes.c_uint16)]
+
+    class DLTensor(ctypes.Structure):
+        _fields_ = [
+            ("data", ctypes.c_void_p), ("device", Device), ("ndim", ctypes.c_int32),
+            ("dtype", DType), ("shape", ctypes.POINTER(ctypes.c_int64)),
+            ("strides", ctypes.POINTER(ctypes.c_int64)), ("byte_offset", ctypes.c_uint64),
+        ]
+
+    class Version(ctypes.Structure):
+        _fields_ = [("major", ctypes.c_uint32), ("minor", ctypes.c_uint32)]
+
+    deleter_type = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
+
+    class LegacyManaged(ctypes.Structure):
+        _fields_ = [("dl_tensor", DLTensor), ("manager_ctx", ctypes.c_void_p),
+                    ("deleter", deleter_type)]
+
+    class VersionedManaged(ctypes.Structure):
+        _fields_ = [("version", Version), ("manager_ctx", ctypes.c_void_p),
+                    ("deleter", deleter_type), ("flags", ctypes.c_uint64),
+                    ("dl_tensor", DLTensor)]
+
+    @deleter_type
+    def counted_deleter(_managed):
+        counter.append("deleted")
+
+    shape = (ctypes.c_int64 * 1)(4)
+    metadata = DLTensor(
+        tensor.data_ptr(), Device(8, 0), 1, DType(2, 32, 1), shape, None, 0,
+    )
+    if versioned:
+        managed = VersionedManaged(Version(999 if invalid else 1, 0), None,
+                                   counted_deleter, 0, metadata)
+        name = b"dltensor_versioned"
+    else:
+        if invalid:
+            metadata.dtype.code = 5  # Unsupported complex dtype.
+        managed = LegacyManaged(metadata, None, counted_deleter)
+        name = b"dltensor"
+
+    make_capsule = ctypes.pythonapi.PyCapsule_New
+    make_capsule.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p]
+    make_capsule.restype = ctypes.py_object
+
+    class Producer:
+        def __dlpack_device__(self):
+            return (8, 0)
+
+        def __dlpack__(self):
+            # Capsule name memory must outlive the capsule.
+            capsule = make_capsule(ctypes.addressof(managed), name, None)
+            assert ctypes.pythonapi.PyCapsule_IsValid(capsule, name) == 1
+            capsules.append(capsule)
+            return capsule
+
+    ctypes.pythonapi.PyCapsule_IsValid.argtypes = [ctypes.py_object, ctypes.c_char_p]
+    ctypes.pythonapi.PyCapsule_IsValid.restype = ctypes.c_int
+    if invalid:
+        with pytest.raises(ValueError, match="version|dtype"):
+            selection.export_metal_buffer(Producer())
+    else:
+        exported = selection.export_metal_buffer(Producer())
+        assert exported.handle == tensor.data_ptr()
+        del exported
+    gc.collect()
+    assert counter == ["deleted"]
+    get_name = ctypes.pythonapi.PyCapsule_GetName
+    get_name.argtypes = [ctypes.py_object]
+    get_name.restype = ctypes.c_char_p
+    assert get_name(capsules[0]) == b"used_" + name
 
 
 def test_forced_cuda_returns_none_only_when_unavailable():
