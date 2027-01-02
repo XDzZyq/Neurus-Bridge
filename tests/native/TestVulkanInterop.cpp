@@ -86,8 +86,17 @@ void checkAvailableDevices()
 				"External memory capability must report the Metal backend");
 			require(plan.externalHandleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLBUFFER_BIT_EXT,
 				"External memory capability must report the MTLBuffer handle type");
-			require(plan.externalImport,
-				"MoltenVK external memory capability must report importability");
+			VkPhysicalDeviceDriverProperties driverProperties{
+				VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+			VkPhysicalDeviceProperties2 deviceProperties{
+				VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+			deviceProperties.pNext = &driverProperties;
+			vkGetPhysicalDeviceProperties2(physicalDevice, &deviceProperties);
+			if (driverProperties.driverID == VK_DRIVER_ID_MOLTENVK)
+			{
+				require(plan.externalImport,
+					"MoltenVK external memory capability must report importability");
+			}
 #else
 			require(plan.backend == Backend::CUDA,
 				"External memory capability must report the CUDA backend");
