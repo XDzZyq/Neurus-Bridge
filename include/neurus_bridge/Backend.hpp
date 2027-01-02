@@ -15,9 +15,8 @@ enum class BackendPreference
 {
 	Automatic,
 	CPU,
+	Metal,
 	CUDA,
-	// Preserve value 2 as an unknown value for existing selection validation.
-	Metal = 3,
 };
 
 /// Concrete execution/interop backend selected by Neurus-Bridge.
@@ -25,8 +24,7 @@ enum class Backend
 {
 	CPU,
 	CUDA,
-	// Preserve value 2 as an unknown value for existing selection validation.
-	Metal = 3,
+	Metal,
 };
 
 /// Resolved backend for a Vulkan device. CPU selections use deviceIndex = 0.

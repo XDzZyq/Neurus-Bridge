@@ -1028,7 +1028,7 @@ void checkPoolSupport(TestContext& context)
 		"CPU selection with nonzero device index must be unsupported");
 	require(!pool.Supports(BackendSelection{Backend::CUDA, -1, DeviceUUID{}}),
 		"CUDA selection with negative device index must be unsupported");
-	require(!pool.Supports(BackendSelection{static_cast<Backend>(2), 0, DeviceUUID{}}),
+	require(!pool.Supports(BackendSelection{static_cast<Backend>(99), 0, DeviceUUID{}}),
 		"Unknown backend selection must be unsupported");
 }
 
@@ -1172,7 +1172,7 @@ void checkPoolInvalidAndUnsupported(TestContext& context)
 	rejects<std::invalid_argument>([&]
 	{
 		(void)pool.Acquire("key", 256,
-			BackendSelection{static_cast<Backend>(2), 0, DeviceUUID{}});
+			BackendSelection{static_cast<Backend>(99), 0, DeviceUUID{}});
 	});
 
 	const VulkanInteropPlan plan = QueryVulkanInterop(context.physicalDevice);

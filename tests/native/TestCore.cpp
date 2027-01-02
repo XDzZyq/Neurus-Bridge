@@ -148,7 +148,7 @@ void checkBackendSelectionValidation()
 	});
 	rejects<std::invalid_argument>([]
 	{
-		ValidateBackendSelection(BackendSelection{static_cast<Backend>(2), 0, DeviceUUID{}});
+		ValidateBackendSelection(BackendSelection{static_cast<Backend>(99), 0, DeviceUUID{}});
 	});
 }
 
@@ -304,7 +304,7 @@ void checkImportService()
 
 	const BackendSelection CPUInvalid{Backend::CPU, 1, uuid};
 	const BackendSelection CUDAInvalid{Backend::CUDA, -1, uuid};
-	const BackendSelection unknownBackend{static_cast<Backend>(2), 0, uuid};
+	const BackendSelection unknownBackend{static_cast<Backend>(99), 0, uuid};
 	rejects<std::invalid_argument>([&]
 	{
 		ImportExternalMemory(CPUInvalid, hostView, {{2, 3}, DType::Float32});
