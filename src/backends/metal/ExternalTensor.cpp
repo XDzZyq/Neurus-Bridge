@@ -26,7 +26,15 @@ ExternalTensor ImportMetalExternalMemory(std::uintptr_t handle, std::size_t allo
 {
 	if (!handle || !allocationSize || device < 0)
 		throw std::invalid_argument("Invalid Metal external-memory tensor");
-	const std::size_t required = spec.ByteSize();
+	std::size_t required;
+	try
+	{
+		required = spec.ByteSize();
+	}
+	catch (const std::overflow_error&)
+	{
+		throw std::invalid_argument("Metal external-memory tensor size overflows");
+	}
 	if (!required || offset > std::numeric_limits<std::size_t>::max() - required ||
 		offset + required > allocationSize)
 		throw std::invalid_argument("Metal external-memory range exceeds allocation");
