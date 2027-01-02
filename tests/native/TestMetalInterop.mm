@@ -15,6 +15,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <utility>
 
 using namespace neurus::bridge;
 
@@ -59,10 +60,14 @@ struct VulkanContext
 
 	bool Initialize(bool expectRejected = false)
 	{
+		// Only an advertised-extension miss is skippable. Loader, device and
+		// queue failures must throw so a broken ICD cannot produce green tests.
 		std::uint32_t count = 0;
-		vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr);
+		Require(vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr) == VK_SUCCESS,
+			"Failed to enumerate Vulkan instance extensions");
 		std::vector<VkExtensionProperties> extensions(count);
-		vkEnumerateInstanceExtensionProperties(nullptr, &count, extensions.data());
+		Require(vkEnumerateInstanceExtensionProperties(nullptr, &count, extensions.data()) == VK_SUCCESS,
+			"Failed to enumerate Vulkan instance extensions");
 		bool portability = false;
 		for (const auto& extension : extensions)
 			portability |= std::strcmp(extension.extensionName,
@@ -75,14 +80,16 @@ struct VulkanContext
 		info.flags = portability ? VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR : 0;
 		info.enabledExtensionCount = portability ? 1 : 0;
 		info.ppEnabledExtensionNames = portability ? &portabilityName : nullptr;
-		if (vkCreateInstance(&info, nullptr, &instance) != VK_SUCCESS)
-			return false;
+		Require(vkCreateInstance(&info, nullptr, &instance) == VK_SUCCESS,
+			"Failed to create Vulkan instance");
 		count = 0;
-		if (vkEnumeratePhysicalDevices(instance, &count, nullptr) != VK_SUCCESS || !count)
-			return false;
+		Require(vkEnumeratePhysicalDevices(instance, &count, nullptr) == VK_SUCCESS && count != 0,
+			"Failed to enumerate Vulkan physical devices");
 		std::vector<VkPhysicalDevice> devices(count);
 		Require(vkEnumeratePhysicalDevices(instance, &count, devices.data()) == VK_SUCCESS,
 			"Failed to enumerate Vulkan devices");
+		Require(count != 0, "Vulkan physical devices vanished during enumeration");
+		bool advertisedMetal = false;
 		for (auto candidate : devices)
 		{
 			const auto plan = QueryVulkanInterop(candidate);
@@ -98,6 +105,7 @@ struct VulkanContext
 					VK_EXT_EXTERNAL_MEMORY_METAL_EXTENSION_NAME) == 0;
 			if (!hasMetalExtension)
 				continue;
+			advertisedMetal = true;
 			VkPhysicalDeviceExternalBufferInfo externalInfo{
 				VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO};
 			externalInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -106,11 +114,11 @@ struct VulkanContext
 				VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
 			vkGetPhysicalDeviceExternalBufferProperties(candidate, &externalInfo, &externalProperties);
 			const auto features = externalProperties.externalMemoryProperties.externalMemoryFeatures;
-			if ((features & (VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT |
-				VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT)) !=
+			Require((features & (VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT |
+				VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT)) ==
 				(VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT |
-				VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT))
-				continue;
+				VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT),
+				"Metal extension advertised without import/export transfer capability");
 			if (!expectRejected && (plan.backend != Backend::Metal || !plan.externalMemory ||
 				!plan.externalImport))
 				throw std::runtime_error("Metal extension exists but interop plan is unavailable");
@@ -121,6 +129,7 @@ struct VulkanContext
 					"Rejected Metal plan must retain backend but expose no interop capability");
 			std::uint32_t families = 0;
 			vkGetPhysicalDeviceQueueFamilyProperties(candidate, &families, nullptr);
+			Require(families != 0, "Metal Vulkan device has no queue families");
 			std::vector<VkQueueFamilyProperties> properties(families);
 			vkGetPhysicalDeviceQueueFamilyProperties(candidate, &families, properties.data());
 			for (std::uint32_t index = 0; index < families; ++index)
@@ -134,11 +143,7 @@ struct VulkanContext
 					names.push_back(name.c_str());
 				if (expectRejected)
 					names.push_back(VK_EXT_EXTERNAL_MEMORY_METAL_EXTENSION_NAME);
-				count = 0;
-				vkEnumerateDeviceExtensionProperties(candidate, nullptr, &count, nullptr);
-				std::vector<VkExtensionProperties> deviceExtensions(count);
-				vkEnumerateDeviceExtensionProperties(candidate, nullptr, &count, deviceExtensions.data());
-				for (const auto& extension : deviceExtensions)
+				for (const auto& extension : available)
 					if (std::strcmp(extension.extensionName, "VK_KHR_portability_subset") == 0)
 					{
 						bool alreadyEnabled = false;
@@ -157,8 +162,8 @@ struct VulkanContext
 				createInfo.pQueueCreateInfos = &queueInfo;
 				createInfo.enabledExtensionCount = static_cast<std::uint32_t>(names.size());
 				createInfo.ppEnabledExtensionNames = names.data();
-				if (vkCreateDevice(candidate, &createInfo, nullptr, &device) != VK_SUCCESS)
-					continue;
+				Require(vkCreateDevice(candidate, &createInfo, nullptr, &device) == VK_SUCCESS,
+					"Failed to create Metal-enabled Vulkan device");
 				physicalDevice = candidate;
 				family = index;
 				vkGetDeviceQueue(device, family, 0, &queue);
@@ -169,6 +174,8 @@ struct VulkanContext
 				return true;
 			}
 		}
+		if (advertisedMetal)
+			throw std::runtime_error("Metal Vulkan extension advertised but no transfer queue available");
 		return false;
 	}
 
@@ -201,9 +208,13 @@ struct StagingBuffer
 	VkBuffer buffer = VK_NULL_HANDLE;
 	VkDeviceMemory memory = VK_NULL_HANDLE;
 	void* mapped = nullptr;
+	StagingBuffer(const StagingBuffer&) = delete;
+	StagingBuffer& operator=(const StagingBuffer&) = delete;
 
 	StagingBuffer(VulkanContext& context, VkDeviceSize size) : device(context.device)
 	{
+		try
+		{
 		VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
 		info.size = size;
 		info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -235,8 +246,15 @@ struct StagingBuffer
 			"Failed to bind staging buffer");
 		Require(vkMapMemory(device, memory, 0, VK_WHOLE_SIZE, 0, &mapped) == VK_SUCCESS,
 			"Failed to map staging buffer");
+		}
+		catch (...)
+		{
+			Release();
+			throw;
+		}
 	}
-	~StagingBuffer()
+	~StagingBuffer() { Release(); }
+	void Release() noexcept
 	{
 		if (mapped)
 			vkUnmapMemory(device, memory);
@@ -311,6 +329,25 @@ void MetalBlit(id<MTLDevice> device, id<MTLBuffer> source, NSUInteger sourceOffs
 	Require(command.status == MTLCommandBufferStatusCompleted, "Metal blit failed");
 }
 
+void CheckMappedBytes(VulkanContext& context, const ExternalBuffer& buffer,
+	const std::uint8_t* expected, std::size_t size, const char* message)
+{
+	// Invalidation is valid for both coherent and noncoherent mapped memory.
+	void* mapped = nullptr;
+	const VkDeviceMemory memory = ExternalBufferTestAccess::Memory(buffer);
+	Require(vkMapMemory(context.device, memory, 0, VK_WHOLE_SIZE, 0, &mapped) == VK_SUCCESS,
+		"Failed to map Vulkan external memory");
+	VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
+	range.memory = memory;
+	range.size = VK_WHOLE_SIZE;
+	const VkResult invalidation = vkInvalidateMappedMemoryRanges(context.device, 1, &range);
+	const bool visible = invalidation == VK_SUCCESS &&
+		std::memcmp(mapped, expected, size) == 0;
+	vkUnmapMemory(context.device, memory);
+	Require(invalidation == VK_SUCCESS, "Failed to invalidate mapped Vulkan external memory");
+	Require(visible, message);
+}
+
 void CheckConfigurationRejected(VulkanContext& context)
 {
 	constexpr char kMessage[] =
@@ -366,19 +403,17 @@ void Run(VulkanContext& context)
 	Require(view.kind == ExternalMemoryKind::MetalBuffer && view.nativeHandle &&
 		view.allocationSize >= kSize && view.offset == 0, "Invalid exported Metal buffer view");
 	auto tensor = ImportExternalMemory(selection, view, {{kSize}, DType::UInt8});
-	auto* dlpack = tensor.ExportDLPack();
+	std::unique_ptr<DLManagedTensor, void (*)(DLManagedTensor*)> dlpack(
+		tensor.ExportDLPack(), [](DLManagedTensor* value) { value->deleter(value); });
 	Require(dlpack->dl_tensor.device.device_type == kDLMetal &&
 		dlpack->dl_tensor.byte_offset == 0, "Incorrect Metal DLPack metadata");
-	dlpack->deleter(dlpack);
+	Require(dlpack->dl_tensor.data == reinterpret_cast<void*>(view.nativeHandle),
+		"DLPack data pointer does not match exported MTLBuffer");
 	context.Copy(exported, staging.buffer, kSize);
-	id<MTLBuffer> metal = (__bridge id<MTLBuffer>)reinterpret_cast<void*>(view.nativeHandle);
-	void* mappedExport = nullptr;
-	Require(vkMapMemory(context.device, ExternalBufferTestAccess::Memory(exported), 0,
-		VK_WHOLE_SIZE, 0, &mappedExport) == VK_SUCCESS, "Failed to map exported Vulkan memory");
-	const bool mappedExportVisible = std::memcmp(mappedExport, staging.mapped, kSize) == 0;
-	vkUnmapMemory(context.device, ExternalBufferTestAccess::Memory(exported));
-	std::cout << "Vulkan transfer -> mapped export: "
-		<< (mappedExportVisible ? "visible" : "not visible") << '\n';
+	id<MTLBuffer> metal = (__bridge id<MTLBuffer>)dlpack->dl_tensor.data;
+	CheckMappedBytes(context, exported, static_cast<const std::uint8_t*>(staging.mapped),
+		kSize, "Vulkan transfer is not visible in mapped exported memory");
+	std::cout << "Vulkan transfer -> mapped export: visible\n";
 	Require(metal.storageMode == MTLStorageModeShared, "Exported MTLBuffer is not shared storage");
 	const bool exportVisible = std::memcmp(metal.contents, staging.mapped, kSize) == 0;
 	Require(exportVisible, "Vulkan writes are not visible in exported MTLBuffer contents");
@@ -425,13 +460,10 @@ void Run(VulkanContext& context)
 			Require(static_cast<const std::uint8_t*>(readback.mapped)[i] == 0x3C,
 				"Metal GPU blit is not visible across the entire imported Vulkan buffer");
 		std::cout << "Metal -> Vulkan readback: visible\n";
-		void* mappedImport = nullptr;
-		Require(vkMapMemory(context.device, ExternalBufferTestAccess::Memory(imported), 0,
-			VK_WHOLE_SIZE, 0, &mappedImport) == VK_SUCCESS, "Failed to map imported Vulkan memory");
-		const bool mappedImportVisible = static_cast<const std::uint8_t*>(mappedImport)[kOffset] == 0x3C;
-		vkUnmapMemory(context.device, ExternalBufferTestAccess::Memory(imported));
-		std::cout << "Metal -> mapped Vulkan import: "
-			<< (mappedImportVisible ? "visible" : "not visible") << '\n';
+		CheckMappedBytes(context, imported,
+			static_cast<const std::uint8_t*>(importedMetal.contents), kSize,
+			"Metal GPU blit is not visible across the entire mapped Vulkan import");
+		std::cout << "Metal -> mapped Vulkan import: visible\n";
 		context.Copy(imported, staging.buffer, kSize - 2 * kOffset);
 	}
 	const auto* bytes = static_cast<const std::uint8_t*>(importedMetal.contents);
@@ -456,6 +488,7 @@ void Run(VulkanContext& context)
 			continue;
 		id<MTLBuffer> wrong = [other newBufferWithLength:kSize
 			options:MTLResourceStorageModeShared];
+		Require(wrong != nil, "Failed to allocate wrong-device Metal buffer");
 		const ExternalMemoryView wrongView{ExternalMemoryKind::MetalBuffer,
 			reinterpret_cast<std::uint64_t>((__bridge void*)wrong), kSize};
 		bool rejected = false;
@@ -481,7 +514,7 @@ int main(int argc, char** argv)
 			if (!context.Initialize(expectRejected))
 			{
 				std::cout << "SKIP: Vulkan Metal external-memory extension unavailable\n";
-				return 0;
+				return 77;
 			}
 			if (expectRejected)
 			{

@@ -46,19 +46,20 @@ and capsule-renaming contracts.
 `Backend.hpp` defines `DeviceUUID`, `VulkanDeviceIdentity` (UUID, LUID and
 `luidValid`), `Backend`, `BackendPreference` and
 `BackendSelection` (`deviceIndex = 0` for CPU). `ResolveBackend` is a pure
-selection service: CPU preference resolves to CPU, Automatic resolves to the
-supplied CUDA selection when present and CPU otherwise, and forced CUDA resolves
-to the supplied CUDA selection or `std::nullopt`. `SelectBackend(preference,
-deviceUUID)` is the stateless service that probes the CUDA driver for a
-matching device UUID through the platform dynamic-library primitive and resolves
-the result through `ResolveBackend`; the generic probe in `src/backends/cuda/CUDAProbe.cpp`
+selection service: CPU preference resolves to CPU, Automatic prefers a supplied
+CUDA selection, then Metal, then CPU, and forced CUDA or Metal resolves to its
+matching selection or `std::nullopt`. `SelectBackend(preference,
+VulkanDeviceIdentity)` probes CUDA by UUID and Metal by valid Vulkan LUID/Metal
+registry ID and resolves through `ResolveBackend`; the UUID-only overload cannot
+select Metal. The generic CUDA probe in `src/backends/cuda/CUDAProbe.cpp`
 dynamically loads the driver (no CUDA runtime link in Core, so it cannot shadow
 PyTorch's bundled runtime). Python `select_backend` and C++ callers share this
 service. `Backend.hpp` also exposes `TryParseBackendPreference`, the
 non-throwing parser behind `ParseBackendPreference` (`auto` or empty resolves to
-Automatic, `cpu` and `cuda` map directly, anything else yields `std::nullopt`),
-and `ValidateBackendSelection`, which accepts CPU with device index `0` and CUDA
-with a nonnegative device index and throws `std::invalid_argument` otherwise.
+Automatic, `cpu`, `cuda` and `metal` map directly, anything else yields
+`std::nullopt`), and `ValidateBackendSelection`, which accepts CPU with device
+index `0` and CUDA/Metal with nonnegative device indices and throws
+`std::invalid_argument` otherwise.
 `BackendSelection` has defaulted equality over backend, device index and device
 UUID. `ImportExternalMemory` and `Synchronize` validate the selection first
 before backend dispatch.
