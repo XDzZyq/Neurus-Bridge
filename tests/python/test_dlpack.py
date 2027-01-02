@@ -139,7 +139,7 @@ def test_allocation_bounds():
         bridge.allocate((1,), "complex64")
 
 
-@pytest.mark.parametrize("native_backend", ["cpu", "cuda"])
+@pytest.mark.parametrize("native_backend", ["cpu", "cuda", "metal"])
 def test_public_accelerator_exports_follow_native_extension(monkeypatch, native_backend):
     import importlib.util
     from pathlib import Path
@@ -152,7 +152,7 @@ def test_public_accelerator_exports_follow_native_extension(monkeypatch, native_
     native.TensorBuffer = neurus_bridge.TensorBuffer
     native.BackendSelection = BackendSelection
     native.ExternalTensor = object
-    native.select_backend = lambda preference, uuid: None
+    native.select_backend = lambda preference, uuid, luid=None: None
     native.external_memory_backend = native_backend
     monkeypatch.setitem(sys.modules, "neurus_bridge._native", native)
 
@@ -179,7 +179,7 @@ def test_select_backend_prefers_explicit_cpu():
 def test_select_backend_automatic_resolves_for_uuid():
     selection = select_backend("auto", bytes(16))
     assert selection is not None
-    assert selection.name in {"cpu", "cuda"}
+    assert selection.name in {"cpu", "cuda", "metal"}
     if selection.name == "cpu":
         assert selection.device_index == 0
     selection.synchronize()
@@ -187,9 +187,51 @@ def test_select_backend_automatic_resolves_for_uuid():
 
 def test_select_backend_validates_preference_and_uuid():
     with pytest.raises(ValueError, match="preference"):
-        select_backend("metal", bytes(16))
+        select_backend("unknown", bytes(16))
     with pytest.raises(ValueError, match="16 bytes"):
         select_backend("cpu", bytes(15))
+    with pytest.raises(ValueError, match="Vulkan device LUID must have 8 bytes"):
+        select_backend("metal", bytes(16), luid=bytes(7))
+    with pytest.raises(TypeError):
+        select_backend("metal", bytes(16), luid=123)
+
+
+def test_forced_metal_without_luid_is_unavailable():
+    assert select_backend("metal", bytes(16)) is None
+
+
+def test_metal_device_selection_when_available():
+    if sys.platform != "darwin" or not torch.backends.mps.is_available():
+        pytest.skip("Metal/MPS is not available on this host")
+    if external_memory_backend != "metal":
+        pytest.skip("Metal target is not compiled into the Python extension")
+
+    import ctypes
+    import ctypes.util
+
+    metal_path = ctypes.util.find_library("Metal")
+    objc_path = ctypes.util.find_library("objc")
+    if not metal_path or not objc_path:
+        pytest.skip("Metal or Objective-C runtime is unavailable")
+    metal = ctypes.CDLL(metal_path)
+    objc = ctypes.CDLL(objc_path)
+    metal.MTLCreateSystemDefaultDevice.restype = ctypes.c_void_p
+    device = metal.MTLCreateSystemDefaultDevice()
+    if not device:
+        pytest.skip("No default Metal device is available")
+    objc.sel_registerName.argtypes = [ctypes.c_char_p]
+    objc.sel_registerName.restype = ctypes.c_void_p
+    registry_selector = objc.sel_registerName(b"registryID")
+    registry_id = ctypes.CFUNCTYPE(ctypes.c_uint64, ctypes.c_void_p, ctypes.c_void_p)(
+        ("objc_msgSend", objc)
+    )(device, registry_selector)
+    if not registry_id:
+        pytest.skip("Metal device registry ID is unavailable")
+    selection = select_backend("metal", bytes(16), luid=registry_id.to_bytes(8, "big"))
+    assert selection is not None
+    assert selection.name == "metal"
+    assert selection.device_index == 0
+    # Task 7 will provide a live exported MTLBuffer for offset/DLPack tests.
 
 
 def test_forced_cuda_returns_none_only_when_unavailable():
@@ -289,8 +331,17 @@ def test_external_export_validates_protocol_arguments():
 def test_external_memory_import_validates_kind_and_bounds():
     host = np.zeros(4, dtype=np.float32)
     selection = _cpu_selection()
+    assert selection.import_external_memory(
+        host.ctypes.data, host.nbytes, (4,), "float32", "host", offset=0
+    ).__dlpack_device__() == (1, 0)
     with pytest.raises(ValueError, match="kind"):
         selection.import_external_memory(host.ctypes.data, host.nbytes, (4,), "float32", "opaque")
+    with pytest.raises((ValueError, RuntimeError), match="kind"):
+        selection.import_external_memory(host.ctypes.data, host.nbytes, (4,), "float32", "metal")
+    with pytest.raises((ValueError, RuntimeError), match="offset"):
+        selection.import_external_memory(
+            host.ctypes.data, host.nbytes, (4,), "float32", "host", offset=4
+        )
     with pytest.raises(ValueError, match="kind"):
         selection.import_external_memory(host.ctypes.data, host.nbytes, (4,), "float32", "unknown")
     with pytest.raises(ValueError, match="pointer"):
