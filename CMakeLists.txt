@@ -24,6 +24,7 @@ add_library(neurus_bridge_core STATIC
 	src/backends/cpu/ExternalTensor.cpp
 	# The CUDA driver probe has no CUDA dependency; Core owns selection.
 	src/backends/cuda/CUDAProbe.cpp
+	src/backends/metal/MetalProbe.cpp
 )
 add_library(NeurusBridge::Core ALIAS neurus_bridge_core)
 set_target_properties(neurus_bridge_core PROPERTIES
@@ -101,6 +102,7 @@ endif()
 if(NEURUS_BRIDGE_BUILD_TESTS)
 	enable_testing()
 	add_executable(neurus_bridge_core_test tests/native/TestCore.cpp)
+	target_include_directories(neurus_bridge_core_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 	target_link_libraries(neurus_bridge_core_test PRIVATE NeurusBridge::Core)
 	add_test(NAME bridge_core COMMAND neurus_bridge_core_test)
 	if(NEURUS_BRIDGE_BUILD_VULKAN)

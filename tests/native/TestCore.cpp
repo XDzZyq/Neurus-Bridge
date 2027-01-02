@@ -3,6 +3,8 @@
 #include "neurus_bridge/ExternalTensor.hpp"
 #include "neurus_bridge/Import.hpp"
 #include "neurus_bridge/NeurusBridge.hpp"
+#include "backends/metal/MetalProbe.hpp"
+#include "platforms/Metal.hpp"
 
 #include <array>
 #include <cstdint>
@@ -66,6 +68,7 @@ void checkBackendNames()
 	require(ParseBackendPreference("auto") == BackendPreference::Automatic, "auto preference");
 	require(ParseBackendPreference("cpu") == BackendPreference::CPU, "cpu preference");
 	require(ParseBackendPreference("cuda") == BackendPreference::CUDA, "cuda preference");
+	require(ParseBackendPreference("metal") == BackendPreference::Metal, "metal preference");
 	require(TryParseBackendPreference("auto") == BackendPreference::Automatic, "try auto preference");
 	require(TryParseBackendPreference("cpu") == BackendPreference::CPU, "try cpu preference");
 	require(TryParseBackendPreference("cuda") == BackendPreference::CUDA, "try cuda preference");
@@ -75,10 +78,13 @@ void checkBackendNames()
 	require(BackendPreferenceName(BackendPreference::Automatic) == "auto", "auto name");
 	require(BackendPreferenceName(BackendPreference::CPU) == "cpu", "cpu name");
 	require(BackendPreferenceName(BackendPreference::CUDA) == "cuda", "cuda name");
+	require(BackendPreferenceName(BackendPreference::Metal) == "metal", "metal name");
 	require(ParseBackend("cpu") == Backend::CPU, "cpu backend");
 	require(ParseBackend("cuda") == Backend::CUDA, "cuda backend");
+	require(ParseBackend("metal") == Backend::Metal, "metal backend");
 	require(BackendName(Backend::CPU) == "cpu", "cpu backend name");
 	require(BackendName(Backend::CUDA) == "cuda", "cuda backend name");
+	require(BackendName(Backend::Metal) == "metal", "metal backend name");
 	rejects<std::invalid_argument>([] { ParseBackendPreference("unknown"); });
 	rejects<std::invalid_argument>([] { ParseBackend("unknown"); });
 }
@@ -89,6 +95,19 @@ void checkBackendResolution()
 	for (std::uint8_t i = 0; i < uuid.size(); ++i)
 		uuid[i] = static_cast<std::uint8_t>(i + 1);
 	const BackendSelection cuda{Backend::CUDA, 2, uuid};
+	const BackendSelection metal{Backend::Metal, 1, uuid};
+	require(ResolveBackend(BackendPreference::Automatic, uuid, std::nullopt, metal) == metal,
+		"Automatic preference must select Metal when CUDA is unavailable");
+	require(ResolveBackend(BackendPreference::Automatic, uuid, cuda, metal) == cuda,
+		"Automatic preference must prefer CUDA over Metal");
+	require(!ResolveBackend(BackendPreference::Metal, uuid, std::nullopt, std::nullopt),
+		"Forced Metal must be unavailable without a matching device");
+	require(!ResolveBackend(BackendPreference::CUDA, uuid, std::nullopt, metal),
+		"Forced CUDA must not select Metal");
+	require(ResolveBackend(BackendPreference::Metal, uuid, cuda, metal) == metal,
+		"Forced Metal must select Metal even when CUDA is available");
+	require(ResolveBackend(BackendPreference::CPU, uuid, cuda, metal) ==
+		BackendSelection{Backend::CPU, 0, uuid}, "Forced CPU must ignore accelerators");
 
 	const auto cpu = ResolveBackend(BackendPreference::CPU, uuid, cuda);
 	require(cpu && cpu->backend == Backend::CPU && cpu->deviceIndex == 0 &&
@@ -118,6 +137,32 @@ void checkBackendResolution()
 		"SelectBackend Automatic must fall back to CPU for an absent device UUID");
 	require(!SelectBackend(BackendPreference::CUDA, absent),
 		"SelectBackend CUDA must be unavailable for an absent device UUID");
+	require(!SelectBackend(BackendPreference::Metal, VulkanDeviceIdentity{uuid, {}, false}),
+		"Metal selection requires a valid LUID");
+	require(!SelectBackend(BackendPreference::Metal, uuid),
+		"Legacy UUID selection cannot identify Metal devices");
+}
+
+void checkMetalProbe()
+{
+	const auto registryIDs = platform::ListMetalDeviceRegistryIDs();
+	DeviceUUID uuid{};
+	for (std::size_t index = 0; index < registryIDs.size(); ++index)
+	{
+		std::array<std::uint8_t, 8> luid{};
+		for (std::size_t byte = 0; byte < luid.size(); ++byte)
+			luid[byte] = static_cast<std::uint8_t>(registryIDs[index] >> (8 * (7 - byte)));
+		require(backends::metal::FindDeviceIndex(luid) == static_cast<int>(index),
+			"Metal probe must decode registry IDs in big-endian order");
+		const VulkanDeviceIdentity identity{uuid, luid, true};
+		require(SelectBackend(BackendPreference::Metal, identity) ==
+			BackendSelection{Backend::Metal, static_cast<int>(index), uuid},
+			"Metal selection must carry the matching device index and UUID");
+		require(SelectBackend(BackendPreference::CPU, identity) ==
+			BackendSelection{Backend::CPU, 0, uuid}, "CPU preference must ignore valid Metal LUID");
+	}
+	if (registryIDs.empty())
+		require(!backends::metal::FindDeviceIndex({}), "Empty Metal device list must not match");
 }
 
 void checkBackendSelectionValidation()
@@ -138,6 +183,11 @@ void checkBackendSelectionValidation()
 	ValidateBackendSelection(BackendSelection{Backend::CPU, 0, uuidA});
 	ValidateBackendSelection(BackendSelection{Backend::CUDA, 0, uuidA});
 	ValidateBackendSelection(BackendSelection{Backend::CUDA, 2, uuidA});
+	ValidateBackendSelection(BackendSelection{Backend::Metal, 0, uuidA});
+	rejects<std::invalid_argument>([]
+	{
+		ValidateBackendSelection(BackendSelection{Backend::Metal, -1, DeviceUUID{}});
+	});
 	rejects<std::invalid_argument>([]
 	{
 		ValidateBackendSelection(BackendSelection{Backend::CPU, 1, DeviceUUID{}});
@@ -393,6 +443,7 @@ int main()
 		checkLifetime();
 		checkBackendNames();
 		checkBackendResolution();
+		checkMetalProbe();
 		checkBackendSelectionValidation();
 		checkExternalMemoryView();
 		checkExternalTensorCPU();
