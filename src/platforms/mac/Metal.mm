@@ -39,7 +39,10 @@ MetalBufferInfo RetainMetalBuffer(std::uint64_t pointer)
 void ReleaseMetalBuffer(std::uint64_t pointer) noexcept
 {
 	if (pointer)
-		CFRelease((__bridge CFTypeRef)reinterpret_cast<id>(pointer));
+	{
+		id object = (__bridge id)reinterpret_cast<void*>(pointer);
+		CFRelease((__bridge CFTypeRef)object);
+	}
 }
 
 }  // namespace neurus::bridge::platform

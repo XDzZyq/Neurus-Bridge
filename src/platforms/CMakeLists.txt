@@ -13,7 +13,7 @@ elseif(APPLE)
 		mac/NativeHandle.cpp
 		mac/DynamicLibrary.cpp
 		mac/Metal.mm)
-	set_source_files_properties(mac/Metal.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+	target_compile_options(neurus_bridge_core PRIVATE "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
 	target_link_libraries(neurus_bridge_core PRIVATE "-framework Metal" "-framework Foundation")
 	set(NEURUS_BRIDGE_VULKAN_PLATFORM_SOURCE
 		"${CMAKE_CURRENT_SOURCE_DIR}/mac/VulkanExternalMemory.cpp" PARENT_SCOPE)
