@@ -23,8 +23,8 @@ enum class BackendPreference
 {
 	Automatic,
 	CPU,
-	Metal,
 	CUDA,
+	Metal,
 };
 
 /// Concrete execution/interop backend selected by Neurus-Bridge.

@@ -24,7 +24,7 @@ luid=None)` resolves
 to a `BackendSelection`: CPU preference always selects CPU; automatic selects
 CUDA when available for the UUID, then Metal when a valid eight-byte Vulkan LUID
 matches a Metal registry ID, and otherwise CPU; forced CUDA/Metal returns `None`
-when no matching device is available. `import_external_memory(...)`
+when its provider is not linked or no matching device is available. `import_external_memory(...)`
 takes an explicit `kind`: `"host"` wraps a non-owning host pointer for a CPU
 selection, `"opaque"` imports an exported OS handle for a CUDA selection, and
 `"metal"` imports an MTLBuffer pointer for a Metal selection. The optional
@@ -32,8 +32,9 @@ selection, `"opaque"` imports an exported OS handle for a CUDA selection, and
 A kind/backend mismatch fails explicitly. `synchronize()` is a no-op for CPU and
 synchronizes the CUDA device otherwise; Metal deliberately raises
 `RuntimeError`: the MPS owner must call `torch.mps.synchronize()` before Vulkan
-reads. `external_memory_backend` reports `"metal"` on macOS with the Metal target,
-`"cuda"` when CUDA is linked, and `"cpu"` otherwise.
+reads. `external_memory_backend` reports the highest-priority registered
+provider (Metal > CUDA > CPU): `"metal"` on macOS with the Metal target linked,
+`"cuda"` when only CUDA is linked, and `"cpu"` otherwise.
 Inputs are read-only **by convention**; PyTorch can still mutate their storage.
 
 `ExternalTensor` is exposed in every build. CPU selection and CPU host-pointer
@@ -41,6 +42,7 @@ import work in CUDA-free builds. Its `__dlpack_device__` returns `(1, 0)` for
 CPU, `(2, device)` for CUDA and `(8, device)` for Metal; CPU exports reject
 `stream != None`, `copy=True` and foreign `dl_device`.
 
+On macOS with the Metal target linked,
 `selection.export_metal_buffer(tensor)` yields a `MetalBufferExport` containing
 the borrowed MTLBuffer `handle`, `allocation_size` and `offset` for an MPS tensor. Keep the
 export and tensor alive until Vulkan copies and all DLPack consumers finish;

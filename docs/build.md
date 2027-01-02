@@ -11,7 +11,9 @@ cmake --install build/native --config Release --prefix build/install
 
 When `CUDAToolkit` is found on Windows or Linux, CMake also builds the optional
 `neurus_bridge_cuda` target (`NeurusBridge::CUDA`); Core remains CUDA-free and
-Vulkan-free. The optional Vulkan external-transport target
+Vulkan-free. Core includes the CPU provider and registry; the optional CUDA
+target supplies its UUID probe and provider when linked, without propagating
+backend-specific compile definitions. The optional Vulkan external-transport target
 (`NeurusBridge::Vulkan`) uses the Vulkan C SDK headers and loader:
 
 ```sh
@@ -23,7 +25,8 @@ On Linux with the LunarG SDK layout, `VULKAN_SDK/lib/VulkanLoader/lib/libvulkan.
 is used when `FindVulkan` cannot locate the loader itself.
 
 On macOS, `NeurusBridge::Metal` is built independently of Vulkan and links the
-Metal framework; Core remains Vulkan/Torch-free. With Vulkan enabled,
+Metal framework; it supplies the Metal probe and provider when linked. Core
+remains Vulkan/Torch-free. With Vulkan enabled,
 `NeurusBridge::Vulkan` requires a Vulkan SDK and a MoltenVK ICD exposing
 `VK_EXT_external_memory_metal` and exportable/importable MTLBuffer transfer
 memory. For example:
@@ -63,6 +66,11 @@ target_link_libraries(my_target PRIVATE NeurusBridge::CUDA)          # optional 
 target_link_libraries(my_target PRIVATE NeurusBridge::Metal)         # Apple Metal imports
 target_link_libraries(my_target PRIVATE NeurusBridge::Vulkan)        # optional transport
 ```
+
+`NeurusBridge::CUDA` and `NeurusBridge::Metal` are interface targets that link
+their backend archives with `WHOLE_ARCHIVE` so their providers register at
+static initialization. Core probes only registered providers; linking Core
+alone provides CPU selection and imports.
 
 ## Python development
 

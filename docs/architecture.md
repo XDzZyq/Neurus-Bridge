@@ -10,9 +10,9 @@ buffers and pooling (`ExternalBuffer`, `ExternalBufferPool`) with image/buffer
 copy recording and internal-buffer barriers, explicit `ExternalMemoryKind`
 views, CPU host-pointer imports, CUDA opaque-handle imports on Windows and
 Linux through the optional `neurus_bridge_cuda` target, and Metal MTLBuffer
-imports on macOS through `neurus_bridge_metal`. `SelectBackend` probes
-the CUDA driver through the platform dynamic-library primitive without linking
-the CUDA runtime into Core. A Python extension exposes the same backend-neutral
+imports on macOS through `neurus_bridge_metal`. `SelectBackend` probes only
+registered backend providers. Core contains no CUDA/Metal probes or
+backend-specific compile definitions. A Python extension exposes the same backend-neutral
 API and supports CPU, CUDA and Metal selections plus `ExternalTensor` in every build.
 
 OS platforms and execution backends are orthogonal: `src/platforms` provides
@@ -37,23 +37,27 @@ reads it.
 
 ## Core boundaries
 
-The core library owns allocations, reference-counted storage leases and
-stateless backend resolution. DLPack exports retain a lease until their native
+The core library owns allocations, reference-counted storage leases, the
+backend provider registry and stateless backend resolution. Core contains no
+CUDA/Metal probes or backend-specific preprocessor branches. DLPack exports retain a lease until their native
 deleter is called. The deleter never calls Python. Exported shape/stride arrays
 are owned by each export. Consumers must follow DLPack's exactly-once deletion
 and capsule-renaming contracts.
 
 `Backend.hpp` defines `DeviceUUID`, `VulkanDeviceIdentity` (UUID, LUID and
-`luidValid`), `Backend`, `BackendPreference` and
+`luidValid`), `Backend` (CPU, CUDA, Metal), `BackendPreference` (Automatic, CPU,
+CUDA, Metal) and
 `BackendSelection` (`deviceIndex = 0` for CPU). `ResolveBackend` is a pure
 selection service: CPU preference resolves to CPU, Automatic prefers a supplied
 CUDA selection, then Metal, then CPU, and forced CUDA or Metal resolves to its
 matching selection or `std::nullopt`. `SelectBackend(preference,
-VulkanDeviceIdentity)` probes CUDA by UUID and Metal by valid Vulkan LUID/Metal
-registry ID and resolves through `ResolveBackend`; the UUID-only overload cannot
-select Metal. The generic CUDA probe in `src/backends/cuda/CUDAProbe.cpp`
-dynamically loads the driver (no CUDA runtime link in Core, so it cannot shadow
-PyTorch's bundled runtime). Python `select_backend` and C++ callers share this
+VulkanDeviceIdentity)` probes only registered providers: Automatic tries CUDA
+by UUID, then Metal by valid Vulkan LUID/Metal registry ID, then CPU. Forced
+CUDA/Metal returns `std::nullopt` when its provider is not linked or its device
+is absent; CPU is always available. The UUID-only overload cannot select Metal.
+The CUDA target's `src/backends/cuda/CUDAProbe.cpp` dynamically loads the
+driver; Core does not link the CUDA runtime or probe the driver itself.
+Python `select_backend` and C++ callers share this
 service. `Backend.hpp` also exposes `TryParseBackendPreference`, the
 non-throwing parser behind `ParseBackendPreference` (`auto` or empty resolves to
 Automatic, `cpu`, `cuda` and `metal` map directly, anything else yields
@@ -84,16 +88,25 @@ through DLPack without conversion. CPU is the always-built backend in
 `src/backends/cpu`: its `FindDeviceIndex` returns the single CPU device index
 `0`, its `ImportExternalMemory` implements host-pointer wrapping, and
 `Synchronize` is a no-op. Every backend exposes the same internal probe shape;
-CUDA's generic probe lives in `src/backends/cuda/CUDAProbe.{hpp,cpp}`.
+CUDA's UUID probe lives in `src/backends/cuda/CUDAProbe.cpp`, and Metal's
+registry-ID probe lives in `src/backends/metal/MetalProbe.cpp`.
 
-`Import.hpp` publishes the shared C++ service `ImportExternalMemory(selection,
+`Import.hpp` declares the shared C++ services `ImportExternalMemory(selection,
 view, spec)` and `Synchronize(selection)` used by both C++ callers and the
-Python binding. CPU imports wrap the host pointer; CUDA imports are compiled
-when the optional CUDA target is linked (its target propagates
-`NEURUS_BRIDGE_WITH_CUDA` publicly). Both services validate the selection first
-and throw `std::invalid_argument` for invalid selections; a kind/backend
-mismatch is rejected explicitly and builds without CUDA report CUDA selection
-unavailable.
+Python binding. Their Core implementations validate the selection first, then
+dispatch kind/offset validation and operations through the provider registry in
+`src/backends/BackendProvider.hpp`. The built-in CPU provider
+(`src/backends/cpu/Provider.cpp`, priority `"cpu"`) wraps host pointers,
+validates kind/offset as before, and treats synchronization as a no-op. The
+optional CUDA and Metal providers (`src/backends/{cuda,metal}/Provider.cpp`)
+register by static initialization. CUDA accepts opaque handles at zero offset;
+Metal accepts `MetalBuffer` and passes its offset to the Metal backend.
+Mismatched kinds are rejected explicitly. Without a linked accelerator
+provider, these services throw `std::runtime_error` with
+`CUDA backend is not available in this build` or
+`Metal backend is not available in this build`, respectively. Metal
+`Synchronize` throws the MPS-host synchronization message instead of
+pretending to synchronize MPS. No backend-specific compile definitions are used.
 
 `src/platforms` implements OS primitives only, selected by CMake: aligned host
 allocation (`Allocation.{hpp,cpp}`), native handle classification, CUDA handle
@@ -153,7 +166,7 @@ draining frames and synchronizing accelerator imports.
 
 `neurus_bridge_cuda` is an optional Windows/Linux target built when
 `CUDAToolkit` is found, independent of the Core and Vulkan targets. It links
-Core plus the CUDA runtime and contains the single generic CUDA backend
+Core plus the CUDA runtime and contains its provider, UUID probe and generic CUDA backend
 implementation in `src/backends/cuda/ExternalTensor.cpp`, which has no OS
 branches. `FindCUDABackend` uses the same generic driver probe as
 `SelectBackend`, and `ImportCUDAExternalMemory` asks
@@ -165,12 +178,25 @@ waits for queued CUDA work. Core stays completely CUDA-free; CPU selection and
 host-pointer imports work without CUDA or Vulkan. Execution backends and OS
 platforms are orthogonal: there are no per-OS backend files.
 
+The optional `neurus_bridge_metal` target similarly owns its provider,
+registry-ID probe, MTLBuffer export/import leases and Metal-specific Python
+binding. The public `NeurusBridge::CUDA` and `NeurusBridge::Metal` CMake
+targets are interface targets that pull their backend archives with
+`WHOLE_ARCHIVE`, ensuring static provider registration runs when linked.
+
 `bindings/python` publishes native objects, DLPack capsules and the stateless
 selection/import calls. It has no Torch C++ dependency and owns no interpreter.
+`bindings/python/Module.cpp` has no backend-specific preprocessor branches;
+the generic `bindings/python/PythonBackend.hpp` hook registry lets
+`src/backends/metal/PythonBinding.cpp` add `MetalBufferExport` and
+`BackendSelection.export_metal_buffer`. `external_memory_backend` reflects
+registered providers by priority (Metal > CUDA > CPU): `"metal"` on macOS
+with Metal linked, `"cuda"` with only CUDA linked, and `"cpu"` otherwise.
 `BackendSelection.import_external_memory` calls the shared `Import.hpp` service
 and requires an explicit `"opaque"` or `"host"` kind, rejects mismatches, and
-exposes `ExternalTensor` in every build; `synchronize()` is a no-op for CPU and
-synchronizes CUDA otherwise. Neurus owns `Pass`, `TensorSpec` and
+exposes `ExternalTensor` in every build; `synchronize()` is a no-op for CPU,
+synchronizes CUDA, and throws for Metal (the MPS owner synchronizes instead).
+Neurus owns `Pass`, `TensorSpec` and
 `PassExecutor`; Bridge owns CPU storage, backend resolution, external
 transport buffer allocation/export/lifetime and memory imports. Bridge exposes
 no executor interface.
@@ -206,8 +232,9 @@ no executor interface.
 
 | Component | Owns |
 | --- | --- |
-| NeurusBridge Core | Native storage, DLPack exports, backend resolution, generic CUDA driver probe, external-memory views, CPU host-pointer imports |
-| NeurusBridge CUDA (optional) | Generic CUDA UUID matching, opaque external-memory import lease, device synchronization |
+| NeurusBridge Core | Native storage, DLPack exports, backend resolution and provider registry, external-memory views, CPU provider and host-pointer imports |
+| NeurusBridge CUDA (optional) | CUDA provider and UUID probe, opaque external-memory import lease, device synchronization |
+| NeurusBridge Metal (optional) | Metal provider and registry-ID probe, MTLBuffer export/import leases, Metal Python binding |
 | NeurusBridge Vulkan (optional) | Generic Vulkan interop plan, `ExternalBuffer`/`ExternalBufferPool` transport allocation/mapping/export, copy recording, internal-buffer barriers, pooled entry reuse/retirement |
 | Neurus-Lib | Submodule revision and selected environment pins |
 | Neurus | Interpreter/device lifecycle, neural execution, graph, Editor operations, normal Vulkan resources, submissions, host waits, `ExternalBufferPool` object ownership and pool drain/sync/clear |

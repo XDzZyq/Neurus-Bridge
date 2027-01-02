@@ -3,8 +3,6 @@
 #include "neurus_bridge/ExternalTensor.hpp"
 #include "neurus_bridge/Import.hpp"
 #include "neurus_bridge/NeurusBridge.hpp"
-#include "backends/metal/MetalProbe.hpp"
-#include "platforms/Metal.hpp"
 
 #include <array>
 #include <cstdint>
@@ -12,6 +10,7 @@
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 using namespace neurus::bridge;
@@ -29,6 +28,18 @@ void rejects(Function function)
 {
 	try { function(); }
 	catch (const Exception&) { return; }
+	throw std::runtime_error("Expected exception was not raised");
+}
+
+template<class Exception, class Function>
+void rejectsWithMessage(Function function, const char* message)
+{
+	try { function(); }
+	catch (const Exception& error)
+	{
+		require(std::string_view(error.what()) == message, "Unexpected exception message");
+		return;
+	}
 	throw std::runtime_error("Expected exception was not raised");
 }
 
@@ -139,30 +150,10 @@ void checkBackendResolution()
 		"SelectBackend CUDA must be unavailable for an absent device UUID");
 	require(!SelectBackend(BackendPreference::Metal, VulkanDeviceIdentity{uuid, {}, false}),
 		"Metal selection requires a valid LUID");
+	require(!SelectBackend(BackendPreference::Metal, VulkanDeviceIdentity{uuid, {}, true}),
+		"Core-only Metal selection must fail even with a valid LUID");
 	require(!SelectBackend(BackendPreference::Metal, uuid),
 		"Legacy UUID selection cannot identify Metal devices");
-}
-
-void checkMetalProbe()
-{
-	const auto registryIDs = platform::ListMetalDeviceRegistryIDs();
-	DeviceUUID uuid{};
-	for (std::size_t index = 0; index < registryIDs.size(); ++index)
-	{
-		std::array<std::uint8_t, 8> luid{};
-		for (std::size_t byte = 0; byte < luid.size(); ++byte)
-			luid[byte] = static_cast<std::uint8_t>(registryIDs[index] >> (8 * (7 - byte)));
-		require(backends::metal::FindDeviceIndex(luid) == static_cast<int>(index),
-			"Metal probe must decode registry IDs in big-endian order");
-		const VulkanDeviceIdentity identity{uuid, luid, true};
-		require(SelectBackend(BackendPreference::Metal, identity) ==
-			BackendSelection{Backend::Metal, static_cast<int>(index), uuid},
-			"Metal selection must carry the matching device index and UUID");
-		require(SelectBackend(BackendPreference::CPU, identity) ==
-			BackendSelection{Backend::CPU, 0, uuid}, "CPU preference must ignore valid Metal LUID");
-	}
-	if (registryIDs.empty())
-		require(!backends::metal::FindDeviceIndex({}), "Empty Metal device list must not match");
 }
 
 void checkBackendSelectionValidation()
@@ -357,41 +348,45 @@ void checkImportService()
 	const ExternalMemoryView opaqueView{ExternalMemoryKind::OpaqueHandle,
 		static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(host.data())),
 		static_cast<std::uint64_t>(sizeof(host))};
-	rejects<std::invalid_argument>([&]
+	rejectsWithMessage<std::invalid_argument>([&]
 	{
 		ImportExternalMemory(CPU, opaqueView, {{2, 3}, DType::Float32});
-	});
+	}, "CPU external-memory import requires kind='host'");
 	ExternalMemoryView offsetView = hostView;
 	offsetView.offset = 16;
-	rejects<std::invalid_argument>([&]
+	rejectsWithMessage<std::invalid_argument>([&]
 	{
 		ImportExternalMemory(CPU, offsetView, {{2, 3}, DType::Float32});
-	});
+	}, "CPU external-memory import requires zero offset");
 	const BackendSelection CUDA{Backend::CUDA, 0, uuid};
-	rejects<std::invalid_argument>([&]
+	rejectsWithMessage<std::runtime_error>([&]
 	{
 		ImportExternalMemory(CUDA, hostView, {{2, 3}, DType::Float32});
-	});
+	}, "CUDA backend is not available in this build");
 	offsetView = opaqueView;
 	offsetView.offset = 16;
-	rejects<std::invalid_argument>([&]
+	rejectsWithMessage<std::runtime_error>([&]
 	{
 		ImportExternalMemory(CUDA, offsetView, {{2, 3}, DType::Float32});
-	});
+	}, "CUDA backend is not available in this build");
 	const BackendSelection metal{Backend::Metal, 0, uuid};
-	rejects<std::invalid_argument>([&]
+	rejectsWithMessage<std::runtime_error>([&]
 	{
 		ImportExternalMemory(metal, opaqueView, {{2, 3}, DType::Float32});
-	});
+	}, "Metal backend is not available in this build");
 	const ExternalMemoryView metalView{ExternalMemoryKind::MetalBuffer, 0, sizeof(host)};
-	rejects<std::runtime_error>([&]
+	rejectsWithMessage<std::runtime_error>([&]
 	{
 		ImportExternalMemory(metal, metalView, {{2, 3}, DType::Float32});
-	});
-	rejects<std::runtime_error>([&]
+	}, "Metal backend is not available in this build");
+	rejectsWithMessage<std::runtime_error>([&]
 	{
 		Synchronize(metal);
-	});
+	}, "Metal backend is not available in this build");
+	rejectsWithMessage<std::runtime_error>([&]
+	{
+		Synchronize(CUDA);
+	}, "CUDA backend is not available in this build");
 
 	const BackendSelection CPUInvalid{Backend::CPU, 1, uuid};
 	const BackendSelection CUDAInvalid{Backend::CUDA, -1, uuid};
@@ -484,7 +479,6 @@ int main()
 		checkLifetime();
 		checkBackendNames();
 		checkBackendResolution();
-		checkMetalProbe();
 		checkBackendSelectionValidation();
 		checkExternalMemoryView();
 		checkExternalTensorCPU();

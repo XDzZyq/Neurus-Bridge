@@ -1,8 +1,6 @@
 #include "neurus_bridge/Backend.hpp"
 
-#include "backends/cpu/CPUBackend.hpp"
-#include "backends/cuda/CUDAProbe.hpp"
-#include "backends/metal/MetalProbe.hpp"
+#include "backends/BackendProvider.hpp"
 
 #include <stdexcept>
 #include <string>
@@ -92,17 +90,13 @@ std::optional<BackendSelection> ResolveBackend(BackendPreference preference,
 	switch (preference)
 	{
 	case BackendPreference::CPU:
-		return BackendSelection{backends::cpu::kBackend,
-			backends::cpu::FindDeviceIndex(deviceUUID).value_or(backends::cpu::kDeviceIndex),
-			deviceUUID};
+		return BackendSelection{Backend::CPU, 0, deviceUUID};
 	case BackendPreference::Automatic:
 		if (cudaSelection)
 			return cudaSelection;
 		if (metalSelection)
 			return metalSelection;
-		return BackendSelection{backends::cpu::kBackend,
-			backends::cpu::FindDeviceIndex(deviceUUID).value_or(backends::cpu::kDeviceIndex),
-			deviceUUID};
+		return BackendSelection{Backend::CPU, 0, deviceUUID};
 	case BackendPreference::CUDA:
 		return cudaSelection;
 	case BackendPreference::Metal:
@@ -121,21 +115,24 @@ std::optional<BackendSelection> ResolveBackend(BackendPreference preference,
 std::optional<BackendSelection> SelectBackend(BackendPreference preference,
 	const VulkanDeviceIdentity& identity)
 {
-	std::optional<BackendSelection> cudaSelection;
-	if (preference == BackendPreference::CUDA || preference == BackendPreference::Automatic)
+	if (preference == BackendPreference::CPU)
+		return BackendSelection{Backend::CPU, 0, identity.uuid};
+	const auto find = [&](Backend backend) -> std::optional<BackendSelection>
 	{
-		if (const auto deviceIndex = backends::cuda::FindDeviceIndex(identity.uuid))
-		{
-			cudaSelection = BackendSelection{Backend::CUDA, *deviceIndex, identity.uuid};
-		}
-	}
-	std::optional<BackendSelection> metalSelection;
-	if (preference != BackendPreference::CPU && identity.luidValid)
+		const auto* provider = backends::FindBackendProvider(backend);
+		return provider ? provider->FindDevice(identity) : std::nullopt;
+	};
+	switch (preference)
 	{
-		if (const auto deviceIndex = backends::metal::FindDeviceIndex(identity.luid))
-			metalSelection = BackendSelection{Backend::Metal, *deviceIndex, identity.uuid};
+	case BackendPreference::Automatic:
+		if (auto selection = find(Backend::CUDA)) return selection;
+		if (auto selection = find(Backend::Metal)) return selection;
+		return BackendSelection{Backend::CPU, 0, identity.uuid};
+	case BackendPreference::CUDA: return find(Backend::CUDA);
+	case BackendPreference::Metal: return find(Backend::Metal);
+	case BackendPreference::CPU: return BackendSelection{Backend::CPU, 0, identity.uuid};
 	}
-	return ResolveBackend(preference, identity.uuid, cudaSelection, metalSelection);
+	throw std::invalid_argument("Unknown neural backend preference");
 }
 
 std::optional<BackendSelection> SelectBackend(BackendPreference preference,
