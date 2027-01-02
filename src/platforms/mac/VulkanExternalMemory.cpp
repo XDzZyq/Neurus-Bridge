@@ -4,6 +4,9 @@
 #include <vulkan/vulkan_metal.h>
 
 #include <limits>
+#include <cstdlib>
+#include <cctype>
+#include <string_view>
 #include <stdexcept>
 
 namespace neurus::bridge::platform
@@ -43,9 +46,28 @@ VulkanExternalMemoryPlatform VulkanExternalMemoryForPlatform() noexcept
 		VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLBUFFER_BIT_EXT};
 }
 
+bool VulkanExternalMemoryConfigurationReady() noexcept
+{
+	const char* value = std::getenv("MVK_CONFIG_USE_MTLHEAP");
+	if (!value)
+		return false;
+	const std::string_view setting(value);
+	if (setting == "0")
+		return true;
+	constexpr std::string_view expected = "NEVER";
+	if (setting.size() != expected.size())
+		return false;
+	for (std::size_t index = 0; index < expected.size(); ++index)
+		if (std::toupper(static_cast<unsigned char>(setting[index])) != expected[index])
+			return false;
+	return true;
+}
+
 std::uint64_t ExportVulkanMemoryHandle(VkDevice device, VkDeviceMemory memory,
 	VkExternalMemoryHandleTypeFlagBits handleType)
 {
+	if (!VulkanExternalMemoryConfigurationReady())
+		throw std::runtime_error("Metal/Vulkan external memory requires MVK_CONFIG_USE_MTLHEAP=0 before Vulkan initialization.");
 	if (handleType != VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLBUFFER_BIT_EXT)
 		throw std::invalid_argument("Unsupported Vulkan external-memory handle type");
 	const auto getHandle = reinterpret_cast<PFN_vkGetMemoryMetalHandleEXT>(
@@ -65,6 +87,8 @@ VkDeviceMemory ImportVulkanMemoryHandle(VkDevice device, VkPhysicalDevice physic
 	VkBuffer buffer, VkExternalMemoryHandleTypeFlagBits handleType,
 	std::uint64_t nativeHandle, VkDeviceSize allocationSize)
 {
+	if (!VulkanExternalMemoryConfigurationReady())
+		throw std::runtime_error("Metal/Vulkan external memory requires MVK_CONFIG_USE_MTLHEAP=0 before Vulkan initialization.");
 	if (handleType != VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLBUFFER_BIT_EXT || !nativeHandle)
 		throw std::runtime_error("Failed to import Vulkan Metal memory");
 	const auto getProperties = reinterpret_cast<PFN_vkGetMemoryMetalHandlePropertiesEXT>(

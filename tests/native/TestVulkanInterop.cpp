@@ -108,8 +108,13 @@ void checkAvailableDevices()
 		}
 		else
 		{
+	#ifdef __APPLE__
+			require(plan.backend == Backend::Metal,
+				"macOS must identify Metal even when external memory is unavailable");
+	#else
 			require(plan.backend == Backend::CPU,
 				"Missing external memory capability must select the CPU backend");
+	#endif
 			require(!plan.externalImport,
 				"Missing external memory capability must not report importability");
 			require(plan.deviceExtensions.empty(),

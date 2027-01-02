@@ -13,6 +13,8 @@ VulkanExternalMemoryPlatform VulkanExternalMemoryForPlatform() noexcept
 		VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT};
 }
 
+bool VulkanExternalMemoryConfigurationReady() noexcept { return true; }
+
 std::uint64_t ExportVulkanMemoryHandle(VkDevice device, VkDeviceMemory memory,
 	VkExternalMemoryHandleTypeFlagBits handleType)
 {

@@ -16,6 +16,12 @@ VulkanInteropPlan QueryVulkanInterop(VkPhysicalDevice physicalDevice)
 		return plan;
 	const platform::VulkanExternalMemoryPlatform platformSupport =
 		platform::VulkanExternalMemoryForPlatform();
+	if (platformSupport.backend == Backend::Metal)
+	{
+		plan.backend = Backend::Metal;
+		if (!platform::VulkanExternalMemoryConfigurationReady())
+			return plan;
+	}
 	if (!platformSupport.extensionName)
 		return plan;
 

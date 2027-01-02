@@ -20,6 +20,9 @@ struct VulkanExternalMemoryPlatform
 
 VulkanExternalMemoryPlatform VulkanExternalMemoryForPlatform() noexcept;
 
+/// Whether platform-specific external-memory runtime preconditions were declared.
+bool VulkanExternalMemoryConfigurationReady() noexcept;
+
 std::uint64_t ExportVulkanMemoryHandle(VkDevice device, VkDeviceMemory memory,
 	VkExternalMemoryHandleTypeFlagBits handleType);
 

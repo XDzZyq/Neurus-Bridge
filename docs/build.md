@@ -30,6 +30,7 @@ memory. For example:
 
 ```sh
 export VULKAN_SDK=/path/to/VulkanSDK/macOS
+export MVK_CONFIG_USE_MTLHEAP=0  # required before Vulkan initialization on MoltenVK 1.4.1
 cmake -S . -B build/native -DNEURUS_BRIDGE_BUILD_VULKAN=ON -DNEURUS_BRIDGE_BUILD_PYTHON=OFF
 cmake --build build/native
 VK_ICD_FILENAMES="$VULKAN_SDK/share/vulkan/icd.d/MoltenVK_icd.json" \
@@ -41,11 +42,17 @@ cmake --build build/consumer
 ctest --test-dir build/consumer --output-on-failure
 ```
 
-**Current MoltenVK caveat:** the `bridge_metal_interop` test fails on the tested
-Apple M1/Vulkan SDK because GPU writes to exported memory and Metal writes to
-imported memory are not visible across the API boundary despite queue waits.
-Do not treat a successful build or extension enumeration as evidence of usable
-zero-copy Metal sharing.
+MoltenVK 1.4.1's MTLHeap mode creates per-buffer resources distinct from the
+allocation-wide MTLBuffer handle used for external memory. The host must set
+`MVK_CONFIG_USE_MTLHEAP=0` (or `NEVER`, case-insensitive) **before Vulkan
+initialization**. Bridge checks this declared environment precondition (not
+the effective driver configuration); programmatic `vkSetMoltenVKConfigurationMVK`
+alone is not recognized. Without it, Metal interop plans report no external
+memory and direct import/export throws
+`Metal/Vulkan external memory requires MVK_CONFIG_USE_MTLHEAP=0 before Vulkan initialization.`
+CTest sets `0` for the positive `bridge_metal_interop` and `1` for the explicit
+`bridge_metal_config_rejected` test. Both are expected to pass; the positive
+test verifies Vulkan transfer and Metal GPU blits in both directions.
 
 Consumers can use `add_subdirectory` or the installed package:
 

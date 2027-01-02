@@ -1,9 +1,11 @@
 #include "neurus_bridge/ExternalBuffer.hpp"
 #include "neurus_bridge/Import.hpp"
 #include "neurus_bridge/VulkanInterop.hpp"
+#include "platforms/VulkanExternalMemory.hpp"
 
 #import <Metal/Metal.h>
 #include <vulkan/vulkan.h>
+#include <vulkan/vulkan_metal.h>
 
 #include <array>
 #include <cstdint>
@@ -11,6 +13,7 @@
 #include <iostream>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 using namespace neurus::bridge;
@@ -54,7 +57,7 @@ struct VulkanContext
 			vkDestroyInstance(instance, nullptr);
 	}
 
-	bool Initialize()
+	bool Initialize(bool expectRejected = false)
 	{
 		std::uint32_t count = 0;
 		vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr);
@@ -83,8 +86,39 @@ struct VulkanContext
 		for (auto candidate : devices)
 		{
 			const auto plan = QueryVulkanInterop(candidate);
-			if (plan.backend != Backend::Metal || !plan.externalMemory || !plan.externalImport)
+			std::uint32_t extensionCount = 0;
+			Require(vkEnumerateDeviceExtensionProperties(candidate, nullptr, &extensionCount, nullptr) ==
+				VK_SUCCESS, "Failed to enumerate device extensions");
+			std::vector<VkExtensionProperties> available(extensionCount);
+			Require(vkEnumerateDeviceExtensionProperties(candidate, nullptr, &extensionCount,
+				available.data()) == VK_SUCCESS, "Failed to enumerate device extensions");
+			bool hasMetalExtension = false;
+			for (const auto& extension : available)
+				hasMetalExtension |= std::strcmp(extension.extensionName,
+					VK_EXT_EXTERNAL_MEMORY_METAL_EXTENSION_NAME) == 0;
+			if (!hasMetalExtension)
 				continue;
+			VkPhysicalDeviceExternalBufferInfo externalInfo{
+				VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO};
+			externalInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+			externalInfo.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLBUFFER_BIT_EXT;
+			VkExternalBufferProperties externalProperties{
+				VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
+			vkGetPhysicalDeviceExternalBufferProperties(candidate, &externalInfo, &externalProperties);
+			const auto features = externalProperties.externalMemoryProperties.externalMemoryFeatures;
+			if ((features & (VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT |
+				VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT)) !=
+				(VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT |
+				VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT))
+				continue;
+			if (!expectRejected && (plan.backend != Backend::Metal || !plan.externalMemory ||
+				!plan.externalImport))
+				throw std::runtime_error("Metal extension exists but interop plan is unavailable");
+			if (expectRejected)
+				Require(plan.backend == Backend::Metal && !plan.externalMemory &&
+					!plan.externalImport && plan.deviceExtensions.empty() &&
+					plan.externalHandleType == static_cast<VkExternalMemoryHandleTypeFlagBits>(0),
+					"Rejected Metal plan must retain backend but expose no interop capability");
 			std::uint32_t families = 0;
 			vkGetPhysicalDeviceQueueFamilyProperties(candidate, &families, nullptr);
 			std::vector<VkQueueFamilyProperties> properties(families);
@@ -98,6 +132,8 @@ struct VulkanContext
 				std::vector<const char*> names;
 				for (const auto& name : plan.deviceExtensions)
 					names.push_back(name.c_str());
+				if (expectRejected)
+					names.push_back(VK_EXT_EXTERNAL_MEMORY_METAL_EXTENSION_NAME);
 				count = 0;
 				vkEnumerateDeviceExtensionProperties(candidate, nullptr, &count, nullptr);
 				std::vector<VkExtensionProperties> deviceExtensions(count);
@@ -211,6 +247,102 @@ struct StagingBuffer
 	}
 };
 
+void ReadBuffer(VulkanContext& context, VkBuffer source, StagingBuffer& readback,
+	VkDeviceSize size, bool externalWrite = false)
+{
+	VkCommandBufferAllocateInfo allocate{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+	allocate.commandPool = context.pool;
+	allocate.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+	allocate.commandBufferCount = 1;
+	VkCommandBuffer command = VK_NULL_HANDLE;
+	Require(vkAllocateCommandBuffers(context.device, &allocate, &command) == VK_SUCCESS,
+		"Failed to allocate readback command");
+	VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+	Require(vkBeginCommandBuffer(command, &begin) == VK_SUCCESS, "Failed to begin readback");
+	if (externalWrite)
+	{
+		VkBufferMemoryBarrier before{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+		before.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT;
+		before.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+		before.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		before.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		before.buffer = source;
+		before.size = VK_WHOLE_SIZE;
+		vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT |
+			VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+			0, nullptr, 1, &before, 0, nullptr);
+	}
+	VkBufferCopy copy{};
+	copy.size = size;
+	vkCmdCopyBuffer(command, source, readback.buffer, 1, &copy);
+	VkBufferMemoryBarrier barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+	barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+	barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+	barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barrier.buffer = readback.buffer;
+	barrier.size = VK_WHOLE_SIZE;
+	vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+		0, 0, nullptr, 1, &barrier, 0, nullptr);
+	Require(vkEndCommandBuffer(command) == VK_SUCCESS, "Failed to end readback");
+	VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+	submit.commandBufferCount = 1;
+	submit.pCommandBuffers = &command;
+	Require(vkQueueSubmit(context.queue, 1, &submit, VK_NULL_HANDLE) == VK_SUCCESS,
+		"Failed to submit readback");
+	Require(vkQueueWaitIdle(context.queue) == VK_SUCCESS, "Failed to wait for readback");
+	vkFreeCommandBuffers(context.device, context.pool, 1, &command);
+}
+
+void MetalBlit(id<MTLDevice> device, id<MTLBuffer> source, NSUInteger sourceOffset,
+	id<MTLBuffer> destination, NSUInteger destinationOffset, NSUInteger size)
+{
+	id<MTLCommandQueue> queue = [device newCommandQueue];
+	Require(queue != nil, "Failed to create Metal queue");
+	id<MTLCommandBuffer> command = [queue commandBuffer];
+	Require(command != nil, "Failed to create Metal command buffer");
+	id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
+	Require(blit != nil, "Failed to create Metal blit encoder");
+	[blit copyFromBuffer:source sourceOffset:sourceOffset toBuffer:destination
+		destinationOffset:destinationOffset size:size];
+	[blit endEncoding];
+	[command commit];
+	[command waitUntilCompleted];
+	Require(command.status == MTLCommandBufferStatusCompleted, "Metal blit failed");
+}
+
+void CheckConfigurationRejected(VulkanContext& context)
+{
+	constexpr char kMessage[] =
+		"Metal/Vulkan external memory requires MVK_CONFIG_USE_MTLHEAP=0 before Vulkan initialization.";
+	const auto plan = QueryVulkanInterop(context.physicalDevice);
+	Require(plan.backend == Backend::Metal && !plan.externalMemory && !plan.externalImport &&
+		plan.deviceExtensions.empty() &&
+		plan.externalHandleType == static_cast<VkExternalMemoryHandleTypeFlagBits>(0),
+		"Metal plan must reject heap-enabled interop without losing backend identity");
+	auto expectError = [&](auto operation)
+	{
+		try { operation(); }
+		catch (const std::runtime_error& error)
+		{
+			Require(std::strcmp(error.what(), kMessage) == 0,
+				"Metal config rejection message mismatch");
+			return;
+		}
+		throw std::runtime_error("Metal operation accepted heap-enabled external memory");
+	};
+	expectError([&]
+	{
+		(void)platform::ExportVulkanMemoryHandle(context.device, VK_NULL_HANDLE,
+			VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLBUFFER_BIT_EXT);
+	});
+	expectError([&]
+	{
+		(void)platform::ImportVulkanMemoryHandle(context.device, context.physicalDevice,
+			VK_NULL_HANDLE, VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLBUFFER_BIT_EXT, 0, 0);
+	});
+}
+
 void Run(VulkanContext& context)
 {
 	VkPhysicalDeviceIDProperties IDs{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
@@ -249,15 +381,33 @@ void Run(VulkanContext& context)
 		<< (mappedExportVisible ? "visible" : "not visible") << '\n';
 	Require(metal.storageMode == MTLStorageModeShared, "Exported MTLBuffer is not shared storage");
 	const bool exportVisible = std::memcmp(metal.contents, staging.mapped, kSize) == 0;
-	if (!exportVisible)
-		std::cerr << "Vulkan writes are not visible in exported MTLBuffer contents\n";
+	Require(exportVisible, "Vulkan writes are not visible in exported MTLBuffer contents");
 
 	id<MTLDevice> metalDevice = metal.device;
+	id<MTLBuffer> metalReadback = [metalDevice newBufferWithLength:kSize
+		options:MTLResourceStorageModeShared];
+	Require(metalReadback != nil, "Failed to allocate Metal GPU readback buffer");
+	MetalBlit(metalDevice, metal, 0, metalReadback, 0, kSize);
+	Require(std::memcmp(metalReadback.contents, staging.mapped, kSize) == 0,
+		"Metal GPU blit did not observe Vulkan-written exported buffer");
+	id<MTLBuffer> metalUpload = [metalDevice newBufferWithLength:kSize
+		options:MTLResourceStorageModeShared];
+	Require(metalUpload != nil, "Failed to allocate Metal GPU upload buffer");
+	std::memset(metalUpload.contents, 0x5A, kSize);
+	MetalBlit(metalDevice, metalUpload, 0, metal, 0, kSize);
+	StagingBuffer exportedReadback(context, kSize);
+	ReadBuffer(context, ExternalBufferTestAccess::Buffer(exported), exportedReadback, kSize, true);
+	for (std::size_t i = 0; i < kSize; ++i)
+		Require(static_cast<const std::uint8_t*>(exportedReadback.mapped)[i] == 0x5A,
+			"Vulkan readback did not observe Metal GPU blit into exported buffer");
+	Require(std::memcmp(metal.contents, metalUpload.contents, kSize) == 0,
+		"Metal GPU blit did not update exported MTLBuffer");
+
 	id<MTLBuffer> importedMetal = [metalDevice newBufferWithLength:kSize
 		options:MTLResourceStorageModeShared];
 	Require(importedMetal != nil, "Failed to allocate Metal import buffer");
-	std::memset(importedMetal.contents, 0x3C, kSize);
-	bool importVisible = false;
+	std::memset(metalUpload.contents, 0x3C, kSize);
+	MetalBlit(metalDevice, metalUpload, 0, importedMetal, 0, kSize);
 	const ExternalMemoryView importedView{ExternalMemoryKind::MetalBuffer,
 		reinterpret_cast<std::uint64_t>((__bridge void*)importedMetal), kSize, kOffset};
 	{
@@ -270,27 +420,11 @@ void Run(VulkanContext& context)
 		Require(capsule->dl_tensor.byte_offset == kOffset, "Metal DLPack lost its offset");
 		capsule->deleter(capsule);
 		StagingBuffer readback(context, kSize);
-		VkCommandBufferAllocateInfo allocate{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-		allocate.commandPool = context.pool;
-		allocate.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-		allocate.commandBufferCount = 1;
-		VkCommandBuffer command = VK_NULL_HANDLE;
-		Require(vkAllocateCommandBuffers(context.device, &allocate, &command) == VK_SUCCESS,
-			"Failed to allocate Metal readback command");
-		VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-		Require(vkBeginCommandBuffer(command, &begin) == VK_SUCCESS, "Failed to begin Metal readback");
-		VkBufferCopy copy{};
-		copy.size = kSize;
-		vkCmdCopyBuffer(command, ExternalBufferTestAccess::Buffer(imported), readback.buffer, 1, &copy);
-		Require(vkEndCommandBuffer(command) == VK_SUCCESS, "Failed to end Metal readback");
-		VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-		submit.commandBufferCount = 1;
-		submit.pCommandBuffers = &command;
-		Require(vkQueueSubmit(context.queue, 1, &submit, VK_NULL_HANDLE) == VK_SUCCESS,
-			"Failed to submit Metal readback");
-		Require(vkQueueWaitIdle(context.queue) == VK_SUCCESS, "Failed to wait for Metal readback");
-		importVisible = static_cast<const std::uint8_t*>(readback.mapped)[kOffset] == 0x3C;
-		std::cout << "Metal -> Vulkan readback: " << (importVisible ? "visible" : "not visible") << '\n';
+		ReadBuffer(context, ExternalBufferTestAccess::Buffer(imported), readback, kSize, true);
+		for (std::size_t i = 0; i < kSize; ++i)
+			Require(static_cast<const std::uint8_t*>(readback.mapped)[i] == 0x3C,
+				"Metal GPU blit is not visible across the entire imported Vulkan buffer");
+		std::cout << "Metal -> Vulkan readback: visible\n";
 		void* mappedImport = nullptr;
 		Require(vkMapMemory(context.device, ExternalBufferTestAccess::Memory(imported), 0,
 			VK_WHOLE_SIZE, 0, &mappedImport) == VK_SUCCESS, "Failed to map imported Vulkan memory");
@@ -298,10 +432,7 @@ void Run(VulkanContext& context)
 		vkUnmapMemory(context.device, ExternalBufferTestAccess::Memory(imported));
 		std::cout << "Metal -> mapped Vulkan import: "
 			<< (mappedImportVisible ? "visible" : "not visible") << '\n';
-		vkFreeCommandBuffers(context.device, context.pool, 1, &command);
 		context.Copy(imported, staging.buffer, kSize - 2 * kOffset);
-		if (!importVisible)
-			std::cerr << "Metal writes are not visible to imported Vulkan buffer\n";
 	}
 	const auto* bytes = static_cast<const std::uint8_t*>(importedMetal.contents);
 	bool importCopyVisible = true;
@@ -310,8 +441,10 @@ void Run(VulkanContext& context)
 			? static_cast<const std::uint8_t*>(staging.mapped)[i - kOffset] : 0x3C);
 	Require(bytes[0] == 0x3C && bytes[kSize - 1] == 0x3C,
 		"Vulkan copy changed bytes outside imported Metal view");
-	if (!importCopyVisible)
-		std::cerr << "Vulkan copy to imported Metal buffer changed wrong bytes\n";
+	Require(importCopyVisible, "Vulkan copy to imported Metal buffer changed wrong bytes");
+	MetalBlit(metalDevice, importedMetal, 0, metalReadback, 0, kSize);
+	Require(std::memcmp(metalReadback.contents, importedMetal.contents, kSize) == 0,
+		"Metal GPU readback did not observe Vulkan copy to imported buffer");
 	bool synchronizationRejected = false;
 	try { Synchronize(selection); }
 	catch (const std::runtime_error&) { synchronizationRejected = true; }
@@ -331,21 +464,29 @@ void Run(VulkanContext& context)
 		Require(rejected, "Metal import accepted a buffer from another device");
 		break;
 	}
-	Require(exportVisible && importCopyVisible && importVisible,
-		"Metal/Vulkan external-memory round-trip visibility failed");
+	std::cout << "Vulkan <-> Metal GPU blits: visible\n";
 }
 }
 
-int main()
+int main(int argc, char** argv)
 {
 	@autoreleasepool
 	{
 		try
 		{
+			const bool expectRejected = argc == 2 &&
+				std::strcmp(argv[1], "--expect-config-rejected") == 0;
+			Require(argc == 1 || expectRejected, "Unknown Metal interop test argument");
 			VulkanContext context;
-			if (!context.Initialize())
+			if (!context.Initialize(expectRejected))
 			{
 				std::cout << "SKIP: Vulkan Metal external-memory extension unavailable\n";
+				return 0;
+			}
+			if (expectRejected)
+			{
+				CheckConfigurationRejected(context);
+				std::cout << "Metal heap-enabled configuration rejected explicitly\n";
 				return 0;
 			}
 			Run(context);

@@ -248,6 +248,15 @@ MTLBuffer can be imported into a Vulkan transport buffer with an offset for
 copy recording. The host waits for Vulkan before MPS access and calls
 `torch.mps.synchronize()` before Vulkan access; `Synchronize(Metal)` explicitly
 throws rather than pretending to synchronize MPS.
+On MoltenVK 1.4.1 the host must set `MVK_CONFIG_USE_MTLHEAP=0` (or `NEVER`,
+case-insensitive) **before Vulkan initialization**. With MTLHeap enabled,
+per-buffer GPU resources differ from the allocation-wide exported MTLBuffer.
+`QueryVulkanInterop` still identifies Metal as the platform backend but returns
+no external-memory capability, device extensions or handle type without this
+declared precondition. Direct platform export/import throws
+`Metal/Vulkan external memory requires MVK_CONFIG_USE_MTLHEAP=0 before Vulkan initialization.`
+The guard checks the declared environment precondition, not the effective driver
+configuration; `vkSetMoltenVKConfigurationMVK` alone is not recognized.
 
 CUDA transport requires transfer-buffer exportability
 (`externalMemory` plus a nonzero handle type); storage-buffer exportability is
@@ -258,12 +267,10 @@ waits/signals remain future work. GPU resources survive Python leases and
 completion of all users. Failed model execution never enqueues an unfulfillable
 wait in the Vulkan queue.
 
-**Metal visibility caveat:** the native macOS round-trip test currently detects
-that MoltenVK Vulkan transfers do not become visible in exported MTLBuffer
-contents, and Metal writes do not become visible to Vulkan imports, even after
-queue idle. Do not rely on zero-copy Metal/Vulkan data interchange until this
-failure is resolved; metadata, selection and import APIs are available but
-cross-API data sharing is not verified on this SDK/hardware.
+With the precondition set, the native Apple M1/MoltenVK test verifies
+bidirectional Vulkan transfers and Metal GPU blits through both exported and
+imported MTLBuffers, including offset ranges and host waits. External `VkImage`
+binding and external semaphores remain unsupported.
 
 See [build and Python development](build.md), [Python API](python.md),
 [roadmap](roadmap.md), and the

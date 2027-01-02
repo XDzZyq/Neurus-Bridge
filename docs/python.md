@@ -45,9 +45,14 @@ CPU, `(2, device)` for CUDA and `(8, device)` for Metal; CPU exports reject
 the borrowed MTLBuffer `handle`, `allocation_size` and `offset` for an MPS tensor. Keep the
 export and tensor alive until Vulkan copies and all DLPack consumers finish;
 the native view uses `kind="metal"`. The host must wait for its Vulkan queue
-before consuming the exported MTLBuffer in MPS. **Known limitation:** the
-native MoltenVK visibility test currently fails in both directions on the
-tested Apple M1/Vulkan SDK; these APIs do not yet guarantee working zero-copy
-data sharing across the two runtimes.
+before consuming the exported MTLBuffer in MPS. On MoltenVK 1.4.1 set
+`MVK_CONFIG_USE_MTLHEAP=0` (or case-insensitive `NEVER`) in the process
+environment **before Vulkan initialization**. Otherwise Bridge rejects Metal
+Vulkan external memory (rather than advertising working interop) with
+`Metal/Vulkan external memory requires MVK_CONFIG_USE_MTLHEAP=0 before Vulkan initialization.`
+This checks the declared environment precondition, not the effective driver
+setting; programmatic `vkSetMoltenVKConfigurationMVK` alone does not satisfy it.
+With the precondition and host synchronization, bidirectional MTLBuffer sharing
+is verified by native Vulkan transfer and Metal GPU blit tests.
 
 See [architecture](architecture.md) for ownership and copy semantics.

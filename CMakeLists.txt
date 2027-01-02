@@ -124,9 +124,14 @@ if(NEURUS_BRIDGE_BUILD_TESTS)
 	endif()
 	if(APPLE AND TARGET neurus_bridge_metal AND NEURUS_BRIDGE_BUILD_VULKAN)
 		add_executable(neurus_bridge_metal_interop_test tests/native/TestMetalInterop.mm)
+		target_include_directories(neurus_bridge_metal_interop_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 		target_link_libraries(neurus_bridge_metal_interop_test PRIVATE
 			NeurusBridge::Metal NeurusBridge::Vulkan "-framework Metal")
 		add_test(NAME bridge_metal_interop COMMAND neurus_bridge_metal_interop_test)
+		set_tests_properties(bridge_metal_interop PROPERTIES ENVIRONMENT "MVK_CONFIG_USE_MTLHEAP=0")
+		add_test(NAME bridge_metal_config_rejected COMMAND
+			neurus_bridge_metal_interop_test --expect-config-rejected)
+		set_tests_properties(bridge_metal_config_rejected PROPERTIES ENVIRONMENT "MVK_CONFIG_USE_MTLHEAP=1")
 	endif()
 endif()
 
