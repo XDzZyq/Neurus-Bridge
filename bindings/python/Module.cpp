@@ -16,6 +16,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -200,6 +201,106 @@ std::optional<BackendSelection> ResolveSelection(BackendPreference preference,
 	return ResolveBackend(preference, identity.uuid, CUDASelection, metalSelection);
 }
 
+#ifdef NEURUS_BRIDGE_WITH_METAL
+class MetalBufferExport
+{
+public:
+	MetalBufferExport(py::object ownedCapsule, std::uint64_t bufferHandle,
+		std::uint64_t byteOffset, std::uint64_t allocationSize, TensorSpec tensorSpec, int deviceIndex)
+		: capsule(std::move(ownedCapsule)), handle(bufferHandle), offset(byteOffset),
+		  allocationSize(allocationSize), spec(std::move(tensorSpec)), deviceIndex(deviceIndex)
+	{
+	}
+	MetalBufferExport(const MetalBufferExport&) = delete;
+	MetalBufferExport& operator=(const MetalBufferExport&) = delete;
+
+	~MetalBufferExport() noexcept
+	{
+		if (!capsule)
+			return;
+		py::gil_scoped_acquire GIL;
+		PyObject* raw = capsule.ptr();
+		if (PyCapsule_IsValid(raw, "dltensor"))
+		{
+			auto* managed = static_cast<DLManagedTensor*>(PyCapsule_GetPointer(raw, "dltensor"));
+			if (PyCapsule_SetName(raw, "used_dltensor") == 0 && managed && managed->deleter)
+				managed->deleter(managed);
+		}
+		else if (PyCapsule_IsValid(raw, "dltensor_versioned"))
+		{
+			auto* managed = static_cast<DLManagedTensorVersioned*>(
+				PyCapsule_GetPointer(raw, "dltensor_versioned"));
+			if (PyCapsule_SetName(raw, "used_dltensor_versioned") == 0 && managed && managed->deleter)
+				managed->deleter(managed);
+		}
+		// Release the last Python reference while still holding the GIL.
+		capsule = py::object();
+		if (PyErr_Occurred())
+			PyErr_Clear();
+	}
+
+	py::object capsule;
+	std::uint64_t handle;
+	std::uint64_t offset;
+	std::uint64_t allocationSize;
+	TensorSpec spec;
+	int deviceIndex;
+};
+
+DType ParseDLPackDType(DLDataType dtype)
+{
+	constexpr std::array supported{DType::Float16, DType::Float32, DType::Float64,
+		DType::BFloat16, DType::Int32, DType::Int64, DType::UInt8, DType::UInt32, DType::Bool};
+	for (const auto candidate : supported)
+	{
+		const auto expected = ToDLPack(candidate);
+		if (dtype.code == expected.code && dtype.bits == expected.bits && dtype.lanes == expected.lanes)
+			return candidate;
+	}
+	throw py::value_error("Unsupported Metal tensor dtype");
+}
+
+std::unique_ptr<MetalBufferExport> ExportMetalBuffer(const BackendSelection& selection, py::object tensor)
+{
+	if (selection.backend != Backend::Metal)
+		throw py::value_error("Metal tensor export requires a Metal backend selection");
+	if (tensor.attr("__dlpack_device__")().cast<std::pair<int, int>>() !=
+		std::pair<int, int>{kDLPackMetalDeviceType, selection.deviceIndex})
+		throw py::value_error("Metal tensor export device does not match selected device");
+	py::object capsule = tensor.attr("__dlpack__")();
+	if (!PyCapsule_CheckExact(capsule.ptr()))
+		throw py::value_error("Metal tensor export requires a DLPack capsule");
+	const DLTensor* dlTensor = nullptr;
+	if (PyCapsule_IsValid(capsule.ptr(), "dltensor"))
+		dlTensor = &static_cast<DLManagedTensor*>(PyCapsule_GetPointer(capsule.ptr(), "dltensor"))->dl_tensor;
+	else if (PyCapsule_IsValid(capsule.ptr(), "dltensor_versioned"))
+		dlTensor = &static_cast<DLManagedTensorVersioned*>(
+			PyCapsule_GetPointer(capsule.ptr(), "dltensor_versioned"))->dl_tensor;
+	else
+		throw py::value_error("Metal tensor export requires a dltensor or dltensor_versioned capsule");
+	if (dlTensor->device.device_type != kDLMetal || dlTensor->device.device_id != selection.deviceIndex)
+		throw py::value_error("Metal tensor export capsule device does not match selected device");
+	if (dlTensor->ndim < 0 || dlTensor->ndim > 32 || (dlTensor->ndim && !dlTensor->shape))
+		throw py::value_error("Metal tensor export has invalid shape");
+	TensorSpec spec{{}, ParseDLPackDType(dlTensor->dtype)};
+	if (dlTensor->ndim)
+		spec.shape.assign(dlTensor->shape, dlTensor->shape + dlTensor->ndim);
+	const auto strides = spec.Strides();
+	for (int i = 0; dlTensor->strides && i < dlTensor->ndim; ++i)
+		if (dlTensor->strides[i] != strides[i])
+			throw py::value_error("Metal tensor export requires a contiguous tensor");
+	const auto byteSize = spec.ByteSize();
+	const auto handle = reinterpret_cast<std::uintptr_t>(dlTensor->data);
+	if (!handle)
+		throw py::value_error("Metal tensor export requires a nonzero buffer handle");
+	const auto length = MetalBufferLength(handle);
+	if (dlTensor->byte_offset > length || byteSize > length - dlTensor->byte_offset)
+		throw py::value_error("Metal tensor export exceeds buffer length");
+	return std::make_unique<MetalBufferExport>(std::move(capsule), handle,
+		dlTensor->byte_offset, length, std::move(spec), selection.deviceIndex);
+}
+#endif
+
 } // namespace
 
 PYBIND11_MODULE(_native, module)
@@ -234,6 +335,17 @@ PYBIND11_MODULE(_native, module)
 			py::arg("max_version") = py::none(), py::arg("dl_device") = py::none(),
 			py::arg("copy") = py::none());
 
+#ifdef NEURUS_BRIDGE_WITH_METAL
+	py::class_<MetalBufferExport>(module, "MetalBufferExport")
+		.def_property_readonly("handle", [](const MetalBufferExport& value) { return value.handle; })
+		.def_property_readonly("offset", [](const MetalBufferExport& value) { return value.offset; })
+		.def_property_readonly("allocation_size", [](const MetalBufferExport& value) { return value.allocationSize; })
+		.def_property_readonly("byte_size", [](const MetalBufferExport& value) { return value.spec.ByteSize(); })
+		.def_property_readonly("shape", [](const MetalBufferExport& value) { return value.spec.shape; })
+		.def_property_readonly("dtype", [](const MetalBufferExport& value) { return std::string(DTypeName(value.spec.dtype)); })
+		.def_property_readonly("device_index", [](const MetalBufferExport& value) { return value.deviceIndex; });
+#endif
+
 	py::class_<BackendSelection>(module, "BackendSelection",
 		"A resolved accelerator backend for a Vulkan device UUID.")
 		.def_property_readonly("name", [](const BackendSelection& selection)
@@ -244,6 +356,10 @@ PYBIND11_MODULE(_native, module)
 		{
 			return selection.deviceIndex;
 		})
+#ifdef NEURUS_BRIDGE_WITH_METAL
+		.def("export_metal_buffer", &ExportMetalBuffer, py::arg("tensor"),
+			"Export a contiguous MPS tensor's retained MTLBuffer DLPack capsule.")
+#endif
 		.def("import_external_memory", [](const BackendSelection& selection, std::uintptr_t handle,
 			std::size_t allocationSize, std::vector<int64_t> shape, const std::string& dtype,
 			const std::string& kind, std::size_t offset) -> py::object

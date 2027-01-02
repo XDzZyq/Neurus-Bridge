@@ -179,7 +179,7 @@ def test_select_backend_prefers_explicit_cpu():
 def test_select_backend_automatic_resolves_for_uuid():
     selection = select_backend("auto", bytes(16))
     assert selection is not None
-    assert selection.name in {"cpu", "cuda", "metal"}
+    assert selection.name in {"cpu", "cuda"}
     if selection.name == "cpu":
         assert selection.device_index == 0
     selection.synchronize()
@@ -200,7 +200,7 @@ def test_forced_metal_without_luid_is_unavailable():
     assert select_backend("metal", bytes(16)) is None
 
 
-def test_metal_device_selection_when_available():
+def _metal_selection():
     if sys.platform != "darwin" or not torch.backends.mps.is_available():
         pytest.skip("Metal/MPS is not available on this host")
     if external_memory_backend != "metal":
@@ -222,16 +222,123 @@ def test_metal_device_selection_when_available():
     objc.sel_registerName.argtypes = [ctypes.c_char_p]
     objc.sel_registerName.restype = ctypes.c_void_p
     registry_selector = objc.sel_registerName(b"registryID")
-    registry_id = ctypes.CFUNCTYPE(ctypes.c_uint64, ctypes.c_void_p, ctypes.c_void_p)(
-        ("objc_msgSend", objc)
-    )(device, registry_selector)
+    try:
+        registry_id = ctypes.CFUNCTYPE(ctypes.c_uint64, ctypes.c_void_p, ctypes.c_void_p)(
+            ("objc_msgSend", objc)
+        )(device, registry_selector)
+    finally:
+        core_foundation = ctypes.CDLL(ctypes.util.find_library("CoreFoundation"))
+        core_foundation.CFRelease.argtypes = [ctypes.c_void_p]
+        core_foundation.CFRelease(device)
     if not registry_id:
         pytest.skip("Metal device registry ID is unavailable")
     selection = select_backend("metal", bytes(16), luid=registry_id.to_bytes(8, "big"))
     assert selection is not None
     assert selection.name == "metal"
     assert selection.device_index == 0
-    # Task 7 will provide a live exported MTLBuffer for offset/DLPack tests.
+    return selection
+
+
+def test_metal_device_selection_when_available():
+    _metal_selection()
+
+
+def test_metal_buffer_export_properties_and_slice():
+    selection = _metal_selection()
+    tensor = torch.arange(16, dtype=torch.float32, device="mps")
+    exported = selection.export_metal_buffer(tensor)
+    assert exported.handle == tensor.data_ptr()
+    assert exported.offset == 0
+    assert exported.allocation_size >= 64
+    assert exported.byte_size == 64
+    assert exported.shape == [16]
+    assert exported.dtype == "float32"
+    assert exported.device_index == 0
+    original_view = selection.import_external_memory(
+        exported.handle, exported.allocation_size, exported.shape,
+        exported.dtype, "metal", offset=exported.offset,
+    )
+    original_tensor = torch.from_dlpack(original_view)
+    assert original_tensor.__dlpack_device__() == (8, 0)
+    original_tensor.fill_(9)
+    torch.mps.synchronize()
+    assert torch.all(tensor == 9)
+    del original_tensor, original_view, exported, tensor
+    tensor = torch.arange(16, dtype=torch.float32, device="mps")
+
+    sliced = tensor[4:12]
+    sliced_export = selection.export_metal_buffer(sliced)
+    assert sliced_export.offset + sliced_export.byte_size <= sliced_export.allocation_size
+    imported = selection.import_external_memory(
+        sliced_export.handle, sliced_export.allocation_size, sliced_export.shape,
+        sliced_export.dtype, "metal", offset=sliced_export.offset,
+    )
+    torch.testing.assert_close(torch.from_dlpack(imported), sliced)
+
+
+def test_metal_buffer_export_rejects_invalid_input():
+    selection = _metal_selection()
+    tensor = torch.arange(16, dtype=torch.float32, device="mps")
+    with pytest.raises(ValueError, match="contiguous"):
+        selection.export_metal_buffer(tensor.reshape(4, 4).t())
+    with pytest.raises(ValueError, match="Metal"):
+        _cpu_selection().export_metal_buffer(tensor)
+    with pytest.raises(ValueError, match="device"):
+        selection.export_metal_buffer(torch.arange(16))
+    if getattr(torch.mps, "device_count", lambda: 1)() > 1:
+        with pytest.raises(ValueError, match="device"):
+            selection.export_metal_buffer(torch.arange(16, device="mps:1"))
+    try:
+        complex_tensor = torch.ones(4, dtype=torch.complex64, device="mps")
+    except (RuntimeError, TypeError):
+        pass  # This MPS runtime does not support complex64.
+    else:
+        with pytest.raises(ValueError, match="dtype"):
+            selection.export_metal_buffer(complex_tensor)
+
+
+def test_metal_buffer_export_lifetime_and_roundtrip():
+    selection = _metal_selection()
+    tensor = torch.arange(16, dtype=torch.float32, device="mps")
+    exported = selection.export_metal_buffer(tensor)
+    del tensor
+    gc.collect()
+    imported = selection.import_external_memory(
+        exported.handle, exported.allocation_size, exported.shape,
+        exported.dtype, "metal", offset=exported.offset,
+    )
+    view = torch.from_dlpack(imported)
+    assert view.__dlpack_device__() == (8, 0)
+    torch.testing.assert_close(view.cpu(), torch.arange(16, dtype=torch.float32))
+    view.fill_(7)
+    torch.mps.synchronize()
+    assert torch.all(torch.from_dlpack(imported) == 7)
+    del view, imported, exported
+    gc.collect()
+    for _ in range(50):
+        tensor = torch.arange(16, dtype=torch.float32, device="mps")
+        exported = selection.export_metal_buffer(tensor)
+        del tensor, exported
+    gc.collect()
+
+
+def test_metal_buffer_export_versioned_capsule():
+    selection = _metal_selection()
+    tensor = torch.arange(4, device="mps", dtype=torch.float32)
+
+    class VersionedMetalProducer:
+        def __dlpack_device__(self):
+            return tensor.__dlpack_device__()
+
+        def __dlpack__(self):
+            return tensor.__dlpack__(max_version=(1, 0))
+
+    try:
+        exported = selection.export_metal_buffer(VersionedMetalProducer())
+    except TypeError:
+        pytest.skip("This PyTorch version does not support versioned MPS DLPack")
+    assert exported.byte_size == 16
+    assert exported.handle == tensor.data_ptr()
 
 
 def test_forced_cuda_returns_none_only_when_unavailable():
@@ -336,11 +443,11 @@ def test_external_memory_import_validates_kind_and_bounds():
     ).__dlpack_device__() == (1, 0)
     with pytest.raises(ValueError, match="kind"):
         selection.import_external_memory(host.ctypes.data, host.nbytes, (4,), "float32", "opaque")
-    with pytest.raises((ValueError, RuntimeError), match="kind"):
+    with pytest.raises(ValueError, match="CPU external-memory import requires kind='host'"):
         selection.import_external_memory(host.ctypes.data, host.nbytes, (4,), "float32", "metal")
     with pytest.raises((ValueError, RuntimeError), match="offset"):
         selection.import_external_memory(
-            host.ctypes.data, host.nbytes, (4,), "float32", "host", offset=4
+            host.ctypes.data, host.nbytes, (3,), "float32", "host", offset=4
         )
     with pytest.raises(ValueError, match="kind"):
         selection.import_external_memory(host.ctypes.data, host.nbytes, (4,), "float32", "unknown")
