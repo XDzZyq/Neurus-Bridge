@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.24)
 project(NeurusBridge VERSION 0.1.0 LANGUAGES CXX)
+if(APPLE)
+	# ObjC++ must be enabled at this scope before platform sources are generated.
+	enable_language(OBJCXX)
+endif()
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)

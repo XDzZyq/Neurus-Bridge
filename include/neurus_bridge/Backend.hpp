@@ -16,6 +16,8 @@ enum class BackendPreference
 	Automatic,
 	CPU,
 	CUDA,
+	// Preserve value 2 as an unknown value for existing selection validation.
+	Metal = 3,
 };
 
 /// Concrete execution/interop backend selected by Neurus-Bridge.
@@ -23,6 +25,8 @@ enum class Backend
 {
 	CPU,
 	CUDA,
+	// Preserve value 2 as an unknown value for existing selection validation.
+	Metal = 3,
 };
 
 /// Resolved backend for a Vulkan device. CPU selections use deviceIndex = 0.
@@ -44,7 +48,7 @@ std::string_view BackendPreferenceName(BackendPreference preference);
 Backend ParseBackend(std::string_view value);
 std::string_view BackendName(Backend backend);
 
-/// Validates backend and deviceIndex (CPU requires 0, CUDA requires >=0, unknown rejects);
+/// Validates backend and deviceIndex (CPU requires 0, CUDA and Metal require >=0, unknown rejects);
 /// throws std::invalid_argument.
 void ValidateBackendSelection(const BackendSelection& selection);
 

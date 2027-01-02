@@ -1,5 +1,7 @@
 #pragma once
 
+#include "neurus_bridge/Backend.hpp"
+
 #include <vulkan/vulkan.h>
 
 #include <cstdint>
@@ -11,6 +13,7 @@ namespace neurus::bridge::platform
 /// handleType is zero when the platform cannot export external memory.
 struct VulkanExternalMemoryPlatform
 {
+	Backend backend = Backend::CPU;
 	const char* extensionName = nullptr;
 	VkExternalMemoryHandleTypeFlagBits handleType = {};
 };
@@ -19,5 +22,9 @@ VulkanExternalMemoryPlatform VulkanExternalMemoryForPlatform() noexcept;
 
 std::uint64_t ExportVulkanMemoryHandle(VkDevice device, VkDeviceMemory memory,
 	VkExternalMemoryHandleTypeFlagBits handleType);
+
+VkDeviceMemory ImportVulkanMemoryHandle(VkDevice device, VkPhysicalDevice physicalDevice,
+	VkBuffer buffer, VkExternalMemoryHandleTypeFlagBits handleType,
+	std::uint64_t nativeHandle, VkDeviceSize allocationSize);
 
 }  // namespace neurus::bridge::platform

@@ -10,7 +10,7 @@ namespace neurus::bridge::platform
 
 VulkanExternalMemoryPlatform VulkanExternalMemoryForPlatform() noexcept
 {
-	return {VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
+	return {Backend::CUDA, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
 		VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT};
 }
 
@@ -35,6 +35,12 @@ std::uint64_t ExportVulkanMemoryHandle(VkDevice device, VkDeviceMemory memory,
 		throw std::runtime_error("Vulkan returned an invalid memory file descriptor");
 	}
 	return static_cast<std::uint64_t>(fd);
+}
+
+VkDeviceMemory ImportVulkanMemoryHandle(VkDevice, VkPhysicalDevice, VkBuffer,
+	VkExternalMemoryHandleTypeFlagBits, std::uint64_t, VkDeviceSize)
+{
+	throw std::runtime_error("Vulkan memory import is unavailable on this platform");
 }
 
 }  // namespace neurus::bridge::platform

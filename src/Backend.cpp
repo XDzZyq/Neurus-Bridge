@@ -17,6 +17,8 @@ std::optional<BackendPreference> TryParseBackendPreference(std::string_view valu
 		return BackendPreference::CPU;
 	if (value == "cuda")
 		return BackendPreference::CUDA;
+	if (value == "metal")
+		return BackendPreference::Metal;
 	return std::nullopt;
 }
 
@@ -34,6 +36,7 @@ std::string_view BackendPreferenceName(BackendPreference preference)
 	case BackendPreference::Automatic: return "auto";
 	case BackendPreference::CPU: return "cpu";
 	case BackendPreference::CUDA: return "cuda";
+	case BackendPreference::Metal: return "metal";
 	}
 	throw std::invalid_argument("Unknown neural backend preference");
 }
@@ -44,6 +47,8 @@ Backend ParseBackend(std::string_view value)
 		return Backend::CPU;
 	if (value == "cuda")
 		return Backend::CUDA;
+	if (value == "metal")
+		return Backend::Metal;
 	throw std::invalid_argument("Unknown neural backend: " + std::string(value));
 }
 
@@ -53,6 +58,7 @@ std::string_view BackendName(Backend backend)
 	{
 	case Backend::CPU: return "cpu";
 	case Backend::CUDA: return "cuda";
+	case Backend::Metal: return "metal";
 	}
 	throw std::invalid_argument("Unknown neural backend");
 }
@@ -68,6 +74,10 @@ void ValidateBackendSelection(const BackendSelection& selection)
 	case Backend::CUDA:
 		if (selection.deviceIndex < 0)
 			throw std::invalid_argument("CUDA backend selection requires a nonnegative device index");
+		return;
+	case Backend::Metal:
+		if (selection.deviceIndex < 0)
+			throw std::invalid_argument("Metal backend selection requires a nonnegative device index");
 		return;
 	}
 	throw std::invalid_argument("Unknown backend selection");
@@ -91,6 +101,8 @@ std::optional<BackendSelection> ResolveBackend(BackendPreference preference,
 			deviceUUID};
 	case BackendPreference::CUDA:
 		return cudaSelection;
+	case BackendPreference::Metal:
+		return std::nullopt;
 	}
 	throw std::invalid_argument("Unknown neural backend preference");
 }
