@@ -7,6 +7,7 @@
 #include "platforms/VulkanExternalMemory.hpp"
 
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <utility>
 
@@ -15,6 +16,9 @@ namespace neurus::bridge
 
 namespace
 {
+
+constexpr const char* kMetalConfigurationError =
+	"Metal/Vulkan external memory requires MVK_CONFIG_USE_MTLHEAP=0 before Vulkan initialization.";
 
 std::uint32_t SelectMemoryType(VkPhysicalDevice physicalDevice, std::uint32_t typeBits,
 	VkMemoryPropertyFlags required, VkMemoryPropertyFlags preferred)
@@ -182,6 +186,8 @@ ExternalBuffer::ExternalBuffer(VkDevice device, VkPhysicalDevice physicalDevice,
 
 	const bool cudaPath = m_selection.backend == Backend::CUDA;
 	const bool metalPath = m_selection.backend == Backend::Metal;
+	if (metalPath && !platform::VulkanExternalMemoryConfigurationReady())
+		throw std::runtime_error(kMetalConfigurationError);
 	const bool externalPath = cudaPath || metalPath;
 	VkExternalMemoryHandleTypeFlagBits handleType = detail::kNoExternalHandleType;
 	VkExternalMemoryBufferCreateInfo externalBufferInfo{
@@ -332,12 +338,30 @@ ExternalBuffer::ExternalBuffer(VkDevice device, VkPhysicalDevice physicalDevice,
 		imported.offset + byteSize > imported.allocationSize)
 		throw std::invalid_argument("Invalid Metal external buffer import");
 	ValidateBackendSelection(selection);
+	if (!platform::VulkanExternalMemoryConfigurationReady())
+		throw std::runtime_error(kMetalConfigurationError);
 	const VulkanInteropPlan plan = QueryVulkanInterop(physicalDevice);
 	const platform::VulkanExternalMemoryPlatform capability =
 		platform::VulkanExternalMemoryForPlatform();
 	if (plan.backend != Backend::Metal || !plan.externalMemory || !plan.externalImport ||
 		plan.externalHandleType != capability.handleType || capability.backend != Backend::Metal)
-		throw std::invalid_argument("Vulkan Metal external-memory import is unavailable");
+		throw std::runtime_error("Vulkan Metal external-memory import is unavailable");
+	// The caller's declared size and selection are not trustworthy. Hold the
+	// Objective-C object alive through the Vulkan import and release on every path.
+	const auto registryIDs = platform::ListMetalDeviceRegistryIDs();
+	if (static_cast<std::size_t>(selection.deviceIndex) >= registryIDs.size())
+		throw std::invalid_argument("Selected Metal device index is unavailable");
+	const auto metadata = platform::RetainMetalBuffer(imported.nativeHandle);
+	const auto release = [](std::uint64_t* handle)
+	{
+		platform::ReleaseMetalBuffer(*handle);
+	};
+	std::uint64_t retainedHandle = imported.nativeHandle;
+	const std::unique_ptr<std::uint64_t, decltype(release)> retained(&retainedHandle, release);
+	if (metadata.length < imported.allocationSize)
+		throw std::invalid_argument("Metal buffer allocation size exceeds native buffer length");
+	if (metadata.deviceRegistryID != registryIDs[selection.deviceIndex])
+		throw std::invalid_argument("Metal buffer device does not match selected device");
 	VkBuffer buffer = VK_NULL_HANDLE;
 	VkDeviceMemory memory = VK_NULL_HANDLE;
 	void* mapped = nullptr;

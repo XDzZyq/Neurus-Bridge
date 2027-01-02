@@ -8,7 +8,9 @@ namespace neurus::bridge
 /// Storage kind of an external-memory allocation. OpaqueHandle is an
 /// accelerator-exported OS handle (CUDA opaque fd or Win32 handle); HostPointer
 /// is mapped host-visible memory passed as a raw address; MetalBuffer is a
-/// borrowed native MTLBuffer pointer.
+/// borrowed native MTLBuffer pointer. Nonzero MetalBuffer handles must point to
+/// live Objective-C MTLBuffer objects; protocol checks cannot safely validate
+/// arbitrary integer addresses.
 enum class ExternalMemoryKind
 {
 	OpaqueHandle,

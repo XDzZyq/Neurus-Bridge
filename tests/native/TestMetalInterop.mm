@@ -378,6 +378,16 @@ void CheckConfigurationRejected(VulkanContext& context)
 		(void)platform::ImportVulkanMemoryHandle(context.device, context.physicalDevice,
 			VK_NULL_HANDLE, VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLBUFFER_BIT_EXT, 0, 0);
 	});
+	const BackendSelection selection{Backend::Metal, 0, DeviceUUID{}};
+	expectError([&]
+	{
+		ExternalBuffer exported(context.device, context.physicalDevice, selection, 4096, 1);
+	});
+	const ExternalMemoryView borrowed{ExternalMemoryKind::MetalBuffer, 1, 4096};
+	expectError([&]
+	{
+		ExternalBuffer imported(context.device, context.physicalDevice, selection, borrowed, 4096, 1);
+	});
 }
 
 void Run(VulkanContext& context)
@@ -446,6 +456,15 @@ void Run(VulkanContext& context)
 	const ExternalMemoryView importedView{ExternalMemoryKind::MetalBuffer,
 		reinterpret_cast<std::uint64_t>((__bridge void*)importedMetal), kSize, kOffset};
 	{
+		ExternalMemoryView overstated = importedView;
+		overstated.allocationSize = kSize * 2;
+		bool rejected = false;
+		try { ExternalBuffer invalid(context.device, context.physicalDevice, selection,
+			overstated, kSize - 2 * kOffset, 3); }
+		catch (const std::invalid_argument&) { rejected = true; }
+		Require(rejected, "Vulkan import accepted overstated Metal buffer allocation size");
+	}
+	{
 		ExternalBuffer imported(context.device, context.physicalDevice, selection, importedView,
 			kSize - 2 * kOffset, 2);
 		Require(imported.Offset() == kOffset, "Imported view lost its offset");
@@ -483,6 +502,7 @@ void Run(VulkanContext& context)
 	catch (const std::runtime_error&) { synchronizationRejected = true; }
 	Require(synchronizationRejected, "Metal Synchronize must fail explicitly");
 
+	bool testedWrongDevice = false;
 	for (id<MTLDevice> other in MTLCopyAllDevices())
 	{
 		if (other.registryID == metalDevice.registryID)
@@ -496,8 +516,16 @@ void Run(VulkanContext& context)
 		try { (void)ImportExternalMemory(selection, wrongView, {{kSize}, DType::UInt8}); }
 		catch (const std::invalid_argument&) { rejected = true; }
 		Require(rejected, "Metal import accepted a buffer from another device");
+		rejected = false;
+		try { ExternalBuffer invalid(context.device, context.physicalDevice, selection,
+			wrongView, kSize, 3); }
+		catch (const std::invalid_argument&) { rejected = true; }
+		Require(rejected, "Vulkan import accepted Metal buffer from another device");
+		testedWrongDevice = true;
 		break;
 	}
+	if (!testedWrongDevice)
+		std::cout << "Wrong-device reverse import check skipped: no second Metal device\n";
 	std::cout << "Vulkan <-> Metal GPU blits: visible\n";
 }
 }

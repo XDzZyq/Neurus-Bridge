@@ -205,7 +205,7 @@ def _metal_selection():
     if sys.platform != "darwin" or not torch.backends.mps.is_available():
         pytest.skip("Metal/MPS is not available on this host")
     if external_memory_backend != "metal":
-        pytest.skip("Metal target is not compiled into the Python extension")
+        assert external_memory_backend == "metal", "Metal target is missing on MPS-capable macOS"
 
     import ctypes
     import ctypes.util
@@ -424,6 +424,23 @@ def test_metal_buffer_export_deletes_capsule_once(versioned, invalid):
     else:
         exported = selection.export_metal_buffer(Producer())
         assert exported.handle == tensor.data_ptr()
+        get_name = ctypes.pythonapi.PyCapsule_GetName
+        get_name.argtypes = [ctypes.py_object]
+        get_name.restype = ctypes.c_char_p
+        assert get_name(capsules[0]) == b"used_" + name
+        with pytest.raises((RuntimeError, ValueError)):
+            torch.from_dlpack(capsules[0])
+
+        class ReusedProducer:
+            def __dlpack_device__(self):
+                return (8, 0)
+
+            def __dlpack__(self):
+                return capsules[0]
+
+        with pytest.raises(ValueError, match="capsule"):
+            selection.export_metal_buffer(ReusedProducer())
+        assert counter == []
         del exported
     gc.collect()
     assert counter == ["deleted"]

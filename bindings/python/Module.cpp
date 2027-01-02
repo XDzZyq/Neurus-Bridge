@@ -205,9 +205,11 @@ std::optional<BackendSelection> ResolveSelection(BackendPreference preference,
 class MetalBufferExport
 {
 public:
-	MetalBufferExport(py::object ownedCapsule, std::uint64_t bufferHandle,
+	MetalBufferExport(py::object ownedCapsule, void* managedTensor, bool isVersioned,
+		std::uint64_t bufferHandle,
 		std::uint64_t byteOffset, std::uint64_t allocationSize, TensorSpec tensorSpec, int deviceIndex)
-		: capsule(std::move(ownedCapsule)), handle(bufferHandle), offset(byteOffset),
+		: capsule(std::move(ownedCapsule)), managed(managedTensor), versioned(isVersioned),
+		  handle(bufferHandle), offset(byteOffset),
 		  allocationSize(allocationSize), spec(std::move(tensorSpec)), deviceIndex(deviceIndex)
 	{
 	}
@@ -224,41 +226,30 @@ public:
 		PyObject* incomingTraceback = nullptr;
 		PyErr_Fetch(&incomingType, &incomingValue, &incomingTraceback);
 		PyObject* raw = capsule.ptr();
-		if (PyCapsule_IsValid(raw, "dltensor"))
+		if (managed)
 		{
-			auto* managed = static_cast<DLManagedTensor*>(PyCapsule_GetPointer(raw, "dltensor"));
-			if (PyCapsule_SetName(raw, "used_dltensor") == 0 && managed && managed->deleter)
+			try
 			{
-				try { managed->deleter(managed); }
-				catch (const std::exception& error)
+				if (versioned)
 				{
-					PyErr_SetString(PyExc_RuntimeError, error.what());
-					PyErr_WriteUnraisable(raw);
+					auto* tensor = static_cast<DLManagedTensorVersioned*>(managed);
+					if (tensor->deleter) tensor->deleter(tensor);
 				}
-				catch (...)
+				else
 				{
-					PyErr_SetString(PyExc_RuntimeError, "Metal DLPack deleter threw an unknown exception");
-					PyErr_WriteUnraisable(raw);
+					auto* tensor = static_cast<DLManagedTensor*>(managed);
+					if (tensor->deleter) tensor->deleter(tensor);
 				}
 			}
-		}
-		else if (PyCapsule_IsValid(raw, "dltensor_versioned"))
-		{
-			auto* managed = static_cast<DLManagedTensorVersioned*>(
-				PyCapsule_GetPointer(raw, "dltensor_versioned"));
-			if (PyCapsule_SetName(raw, "used_dltensor_versioned") == 0 && managed && managed->deleter)
+			catch (const std::exception& error)
 			{
-				try { managed->deleter(managed); }
-				catch (const std::exception& error)
-				{
-					PyErr_SetString(PyExc_RuntimeError, error.what());
-					PyErr_WriteUnraisable(raw);
-				}
-				catch (...)
-				{
-					PyErr_SetString(PyExc_RuntimeError, "Metal DLPack deleter threw an unknown exception");
-					PyErr_WriteUnraisable(raw);
-				}
+				PyErr_SetString(PyExc_RuntimeError, error.what());
+				PyErr_WriteUnraisable(raw);
+			}
+			catch (...)
+			{
+				PyErr_SetString(PyExc_RuntimeError, "Metal DLPack deleter threw an unknown exception");
+				PyErr_WriteUnraisable(raw);
 			}
 		}
 		// Release the last Python reference while still holding the GIL.
@@ -269,6 +260,8 @@ public:
 	}
 
 	py::object capsule;
+	void* managed = nullptr;
+	bool versioned = false;
 	std::uint64_t handle = 0;
 	std::uint64_t offset = 0;
 	std::uint64_t allocationSize = 0;
@@ -303,19 +296,26 @@ std::unique_ptr<MetalBufferExport> ExportMetalBuffer(const BackendSelection& sel
 	if (!PyCapsule_IsValid(capsule.ptr(), "dltensor") &&
 		!PyCapsule_IsValid(capsule.ptr(), "dltensor_versioned"))
 		throw py::value_error("Metal tensor export requires a dltensor or dltensor_versioned capsule");
-	// Take ownership before validation: any later failure must delete the managed tensor.
-	auto exported = std::make_unique<MetalBufferExport>(std::move(capsule), 0, 0, 0,
-		TensorSpec{}, selection.deviceIndex);
-	if (PyCapsule_IsValid(exported->capsule.ptr(), "dltensor"))
-		dlTensor = &static_cast<DLManagedTensor*>(
-			PyCapsule_GetPointer(exported->capsule.ptr(), "dltensor"))->dl_tensor;
+	// Claim before validation. A used capsule cannot be consumed a second time.
+	const bool versioned = PyCapsule_IsValid(capsule.ptr(), "dltensor_versioned");
+	void* managed = PyCapsule_GetPointer(capsule.ptr(), versioned ? "dltensor_versioned" : "dltensor");
+	if (!managed)
+		throw py::value_error("Metal tensor export requires a valid DLPack capsule pointer");
+	auto exported = std::make_unique<MetalBufferExport>(std::move(capsule), nullptr, versioned,
+		0, 0, 0, TensorSpec{}, selection.deviceIndex);
+	if (PyCapsule_SetName(exported->capsule.ptr(),
+		versioned ? "used_dltensor_versioned" : "used_dltensor") != 0)
+		throw py::error_already_set();
+	// After renaming, the RAII owner must invoke the deleter even on validation failure.
+	exported->managed = managed;
+	if (!versioned)
+		dlTensor = &static_cast<DLManagedTensor*>(managed)->dl_tensor;
 	else
 	{
-		auto* managed = static_cast<DLManagedTensorVersioned*>(
-			PyCapsule_GetPointer(exported->capsule.ptr(), "dltensor_versioned"));
-		if (managed->version.major != DLPACK_MAJOR_VERSION)
+		auto* versionedTensor = static_cast<DLManagedTensorVersioned*>(managed);
+		if (versionedTensor->version.major != DLPACK_MAJOR_VERSION)
 			throw py::value_error("Metal tensor export has incompatible DLPack major version");
-		dlTensor = &managed->dl_tensor;
+		dlTensor = &versionedTensor->dl_tensor;
 	}
 	if (dlTensor->device.device_type != kDLMetal || dlTensor->device.device_id != selection.deviceIndex)
 		throw py::value_error("Metal tensor export capsule device does not match selected device");

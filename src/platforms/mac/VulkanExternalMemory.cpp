@@ -101,10 +101,18 @@ VkDeviceMemory ImportVulkanMemoryHandle(VkDevice device, VkPhysicalDevice physic
 		throw std::runtime_error("Failed to import Vulkan Metal memory");
 	VkMemoryRequirements requirements{};
 	vkGetBufferMemoryRequirements(device, buffer, &requirements);
+	// An allocation smaller than the Vulkan buffer requirement cannot be bound.
+	if (allocationSize < requirements.size)
+		throw std::invalid_argument("Metal import allocation size is smaller than Vulkan buffer requirements");
 	const std::uint32_t typeBits = properties.memoryTypeBits & requirements.memoryTypeBits;
 	if (!typeBits)
 		throw std::runtime_error("Failed to import Vulkan Metal memory");
 	const std::uint32_t memoryType = SelectMemoryType(physicalDevice, typeBits);
+	VkPhysicalDeviceMemoryProperties memoryProperties{};
+	vkGetPhysicalDeviceMemoryProperties(physicalDevice, &memoryProperties);
+	if (memoryType >= memoryProperties.memoryTypeCount ||
+		(typeBits & (1u << memoryType)) == 0)
+		throw std::runtime_error("Failed to import Vulkan Metal memory: invalid memory type");
 	VkImportMemoryMetalHandleInfoEXT importInfo{VK_STRUCTURE_TYPE_IMPORT_MEMORY_METAL_HANDLE_INFO_EXT};
 	importInfo.handleType = handleType;
 	importInfo.handle = reinterpret_cast<void*>(nativeHandle);
