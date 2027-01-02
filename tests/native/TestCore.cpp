@@ -232,6 +232,8 @@ void checkExternalTensorCPU()
 		legacy->dl_tensor.device.device_id == 0, "Incorrect CPU export device");
 	require(legacy->dl_tensor.ndim == 2 && legacy->dl_tensor.strides[0] == 3 &&
 		legacy->dl_tensor.strides[1] == 1, "Incorrect CPU export strides");
+	require(legacy->dl_tensor.byte_offset == 0 && tensor.ByteOffset() == 0,
+		"Default external tensor byte offset must be zero");
 	static_cast<float*>(legacy->dl_tensor.data)[4] = 3.0f;
 	require(host[4] == 3.0f, "CPU export must write through to host memory");
 	legacy->deleter(legacy);
@@ -243,7 +245,20 @@ void checkExternalTensorCPU()
 		versioned->flags == 0, "Incorrect CPU external versioned export");
 	require(versioned->dl_tensor.device.device_type == kDLCPU &&
 		versioned->dl_tensor.device.device_id == 0, "Incorrect versioned CPU export device");
+	require(versioned->dl_tensor.byte_offset == 0,
+		"Default versioned external tensor byte offset must be zero");
 	versioned->deleter(versioned);
+	ExternalTensor offsetTensor(host.data(), kDLMetal, 0, {{2}, DType::Float32},
+		"metal", {}, 16);
+	require(offsetTensor.ByteOffset() == 16, "External tensor must retain its byte offset");
+	auto* offsetLegacy = offsetTensor.ExportDLPack();
+	require(offsetLegacy->dl_tensor.byte_offset == 16,
+		"Legacy export must retain external tensor byte offset");
+	offsetLegacy->deleter(offsetLegacy);
+	auto* offsetVersioned = offsetTensor.ExportDLPackVersioned();
+	require(offsetVersioned->dl_tensor.byte_offset == 16,
+		"Versioned export must retain external tensor byte offset");
+	offsetVersioned->deleter(offsetVersioned);
 }
 
 void checkExternalTensorLease()
@@ -346,10 +361,36 @@ void checkImportService()
 	{
 		ImportExternalMemory(CPU, opaqueView, {{2, 3}, DType::Float32});
 	});
+	ExternalMemoryView offsetView = hostView;
+	offsetView.offset = 16;
+	rejects<std::invalid_argument>([&]
+	{
+		ImportExternalMemory(CPU, offsetView, {{2, 3}, DType::Float32});
+	});
 	const BackendSelection CUDA{Backend::CUDA, 0, uuid};
 	rejects<std::invalid_argument>([&]
 	{
 		ImportExternalMemory(CUDA, hostView, {{2, 3}, DType::Float32});
+	});
+	offsetView = opaqueView;
+	offsetView.offset = 16;
+	rejects<std::invalid_argument>([&]
+	{
+		ImportExternalMemory(CUDA, offsetView, {{2, 3}, DType::Float32});
+	});
+	const BackendSelection metal{Backend::Metal, 0, uuid};
+	rejects<std::invalid_argument>([&]
+	{
+		ImportExternalMemory(metal, opaqueView, {{2, 3}, DType::Float32});
+	});
+	const ExternalMemoryView metalView{ExternalMemoryKind::MetalBuffer, 0, sizeof(host)};
+	rejects<std::runtime_error>([&]
+	{
+		ImportExternalMemory(metal, metalView, {{2, 3}, DType::Float32});
+	});
+	rejects<std::runtime_error>([&]
+	{
+		Synchronize(metal);
 	});
 
 	const BackendSelection CPUInvalid{Backend::CPU, 1, uuid};

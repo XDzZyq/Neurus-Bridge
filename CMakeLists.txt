@@ -12,6 +12,7 @@ option(NEURUS_BRIDGE_BUILD_VULKAN "Build the Vulkan external transport library" 
 option(NEURUS_BRIDGE_BUILD_TESTS "Build standalone native tests" ${PROJECT_IS_TOP_LEVEL})
 
 set(NEURUS_BRIDGE_HAS_CUDA OFF)
+set(NEURUS_BRIDGE_HAS_METAL OFF)
 set(NEURUS_BRIDGE_HAS_VULKAN OFF)
 set(NEURUS_BRIDGE_BACKEND_TARGETS "")
 
@@ -95,6 +96,9 @@ if(NEURUS_BRIDGE_BUILD_PYTHON)
 	endforeach()
 	if(TARGET neurus_bridge_cuda)
 		target_compile_definitions(_native PRIVATE NEURUS_BRIDGE_WITH_CUDA=1)
+	endif()
+	if(TARGET neurus_bridge_metal)
+		target_compile_definitions(_native PRIVATE NEURUS_BRIDGE_WITH_METAL=1)
 	endif()
 	install(TARGETS _native LIBRARY DESTINATION neurus_bridge RUNTIME DESTINATION neurus_bridge)
 endif()
