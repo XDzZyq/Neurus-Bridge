@@ -460,8 +460,9 @@ void Run(VulkanContext& context)
 			Require(static_cast<const std::uint8_t*>(readback.mapped)[i] == 0x3C,
 				"Metal GPU blit is not visible across the entire imported Vulkan buffer");
 		std::cout << "Metal -> Vulkan readback: visible\n";
-		CheckMappedBytes(context, imported,
-			static_cast<const std::uint8_t*>(importedMetal.contents), kSize,
+		std::array<std::uint8_t, kSize> expectedMetalBytes{};
+		expectedMetalBytes.fill(0x3C);
+		CheckMappedBytes(context, imported, expectedMetalBytes.data(), expectedMetalBytes.size(),
 			"Metal GPU blit is not visible across the entire mapped Vulkan import");
 		std::cout << "Metal -> mapped Vulkan import: visible\n";
 		context.Copy(imported, staging.buffer, kSize - 2 * kOffset);
@@ -486,7 +487,7 @@ void Run(VulkanContext& context)
 	{
 		if (other.registryID == metalDevice.registryID)
 			continue;
-		id<MTLBuffer> wrong = [other newBufferWithLength:kSize
+		__attribute__((objc_precise_lifetime)) id<MTLBuffer> wrong = [other newBufferWithLength:kSize
 			options:MTLResourceStorageModeShared];
 		Require(wrong != nil, "Failed to allocate wrong-device Metal buffer");
 		const ExternalMemoryView wrongView{ExternalMemoryKind::MetalBuffer,
